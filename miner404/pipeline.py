@@ -18,6 +18,7 @@ from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+from fractions import Fraction
 from typing import Any, Protocol, Unpack, cast
 
 from PIL import Image
@@ -26,7 +27,7 @@ from openai.types.responses import Response, ResponseInputParam
 from openai.types.responses.response_create_params import ResponseCreateParamsBase
 from witness_client import ExchangePending, RenderOptions, RenderRejected, RenderUnavailable, WitnessError
 
-from . import patch, photo, prompts, texcost, tilt
+from . import geocost, patch, photo, prompts, selfpitch, texcost, tilt
 from .codefix import fix_module
 from .powfix import fix_unary_pow
 from .budget import (CALL_LIMIT, CREDIT_LIMIT, HARD_ROOM, LOW_BUDGET, PRICING, RESERVE_OUTPUT, SAFETY, Budget, call_credits,
@@ -46,8 +47,8 @@ GARBAGE_PENALTY = 2.0
 ASTRA_MAX_OUTPUT = 22000
 EFFORT_MAX_OUTPUT = {"xhigh": 44000, "max": 64000}
 WALL_CAP = 42000  # the most output tokens any request asks for (_dispatch; the budget still plans with the caps above): the
-# provider ends a reply stream at about 900 s and writes 48-50 output tokens a second, so a reply that reaches 42,000 tokens
-# ends by about 871 s, "incomplete" (reason max_output_tokens) with its usage
+# provider ends a reply stream after a fixed time, and this cap is set so that a reply ends before that time; one that
+# reaches the cap comes back "incomplete" (reason max_output_tokens) with its usage
 WALL_RESEND_OFFSET = 7000  # a max whole rewrite capped at WALL_CAP is sent once more at its step's fallback, at this request id offset
 GRID_WEIGHT = 0.25
 PARENT_MARGIN = 0.25
@@ -80,6 +81,7 @@ VERTEX_EFFORT = "high"  # a vertex repair edits the rejected module at this effo
 SPEED_REPAIR_ID = 9770  # the speed repair of a module whose texture work is over texcost.LIMIT_MS (speed_guard)
 SPEED_HINTS = 4  # heaviest pixel loops named in the speed repair's request
 SPEED_FALLBACKS = 24  # earlier modules whose texture work is estimated when the shipped one stays over the limit
+WALK_RENDERS = 4  # earlier modules whose shipped form fitted_last renders after an end render hits the time limit
 # Below the full limit (budget.LOW_BUDGET):
 GATE_LOW_MAX_OUTPUT = 4096  # a gate ask's output cap (its JSON reply stays far below it)
 # output tokens held for a module-writing call beyond the module it rewrites (a whole rewrite), and for a patch edit;
@@ -92,24 +94,26 @@ EARLY_STEPS = (3, 2, 1)  # rounds 4-2: to xhigh, then to high, after every move 
 ASTRA_STEPS = (6, 4, 1)  # rounds 7, 5, 2: from gpt-6-astra to xhigh once rounds 17-9 are at high, before any drop
 LOW_ROUND_COST = {("gpt-6.2-sol", "max"): (14600, 9125)}  # reasoning and other input tokens of a max round
 
-# PATCH12 (paid chain test p12b on the B-PBSO chains, Designer 12-08; scratchpad patch12): below the full limit, at round 12
-# (step index 11, the plan's first patch round), once the line's own planned call for that round is admitted, ONE
-# gpt-6.2-astra high SEARCH/REPLACE patch of the same parent goes out in its place: the same request (instructions, images,
-# module, focus, gate notes, nudge) with the model swapped, effort P12_EFFORT and output cap P12_MAX_OUTPUT, when the
-# exact-cost admission holds (p12_swap); else the round runs as planned. Its module gets TOKFIX-R (codefix.fix_module, as
-# every module) before its first render; it is gated as usual, the gate asks capped at P12_ASK_MAX_OUTPUT; then no round
-# runs after it (no round 13+, no tail); the end steps run as before. A capped or invalid astra reply (no module to gate)
-# stops nothing: the line's plan goes on from round 13 (advance), as the p12b rule scored it. Only the astra patch and its
-# gate asks are priced by p12_cost; every other call as before. The planner never sees it, so every request before it is
-# the line's own, byte for byte.
+# Round-12 astra patch: below the full limit, at round 12 (step index 11, the plan's first patch round), once the
+# plan's own call for that round is admitted, ONE gpt-6.2-astra high SEARCH/REPLACE patch of the same parent goes
+# out in its place: the same request (instructions, images, module, focus, gate notes, nudge) with the model
+# swapped and effort P12_EFFORT, when the exact-cost admission holds at its output cap P12_MAX_OUTPUT (p12_swap); its
+# output cap is then lowered, if needed, until the patch and its gate asks also fit at p12_cost (p12_cap); else the
+# round runs as planned. Its module gets the mechanical fixes (codefix.fix_module, as every module) before
+# its first render; it is gated as usual, the gate asks capped at P12_ASK_MAX_OUTPUT; then no round runs after
+# it (no round 13+, no tail); the end steps run as before. A capped or invalid astra reply (no module to gate)
+# stops nothing: the plan goes on from round 13 (advance). Only the astra patch and its gate asks are priced by
+# p12_estimate and p12_cost; every other call as before. The planner never sees it, so every request before it is
+# the plan's own, byte for byte.
 ASTRA62 = "gpt-6.2-astra"
 P12_EFFORT = "high"
 P12_STEP = 11  # round 12 (step index)
-P12_MAX_OUTPUT = 6000  # 1.34x the largest of 94 measured astra patch replies (4,473); r12 patch replies p50 2,388, p90 3,469
-P12_ASK_MAX_OUTPUT = 1500  # output cap of each gate ask that judges the astra module (GF-P1's gate ask cap)
+P12_MAX_OUTPUT = 6000  # output cap of the astra patch (its SEARCH/REPLACE reply), lowered by p12_cap when the budget needs it
+P12_MIN_OUTPUT = 2000  # the lowest output cap the astra patch goes out with; below it the round runs as planned
+P12_ASK_MAX_OUTPUT = 1500  # output cap of each gate ask that judges the astra module (the patch rounds' gate ask cap)
 P12_ROOM = 5000  # credits the exact-cost admission keeps below the limit (instead of SAFETY and HARD_ROOM)
-P12_CHARS_PER_TOKEN = 2.5  # p12_cost's input estimate int(chars / 2.5) + 1,500 per image: the live F-line budget.py's below
-P12_TOKENS_PER_IMAGE = 1500  # the full limit (GF-P1 5ad8921d); 1.131-1.459 x the real input of the 36 p12b r12 astra requests
+P12_CHARS_PER_TOKEN = 2.5  # p12_estimate's input: int(chars / 2.5) + 1,500 per image; p12_cost: the larger of it and worst()'s
+P12_TOKENS_PER_IMAGE = 1500  # below the full limit; meant to stay above the real input of these requests
 
 FRONT_JUDGE = RenderOptions(thetas=(30, 330, 0, 0), phis=(0, 0, 15, -30), img_size=1024, gap=0, bg_color="ffffff",
                             lighting="neutral")
@@ -502,6 +506,7 @@ class PatientRenderer:
         self.room = 0
         self.rendered: set[str] = set()
         self.refused = 0
+        self.exceeded = 0  # renderer verdicts TIMEOUT_EXCEEDED seen, every attempt (retried or not)
         self.give_ups = 0  # renders given up in this run (one prompt attempt), of either kind
 
     def render(self, source: str, options: RenderOptions, room: int = 0) -> bytes:
@@ -560,6 +565,8 @@ class PatientRenderer:
                 return self._renderer.render(source, options)
             except RenderRejected as rejection:
                 timeouts += 1
+                if "TIMEOUT_EXCEEDED" in rejection.detail_json:
+                    self.exceeded += 1  # fitted_last reads this count around the end renders
                 if "TIMEOUT_EXCEEDED" not in rejection.detail_json or timeouts > RENDER_TIMEOUT_RETRIES:
                     raise
             except RenderUnavailable as error:
@@ -581,7 +588,7 @@ class PatientRenderer:
                     continue
                 wait = next(waits, None)
                 if wait is None:
-                    if getattr(response, "status_code", None) is None:  # RRA: no HTTP status and the waits are spent
+                    if getattr(response, "status_code", None) is None:  # no HTTP status and the waits are spent
                         raise self._give_up(error) from error
                     raise
                 time.sleep(wait)
@@ -614,7 +621,11 @@ def _render_timeout() -> RenderRejected:
 
 
 OVERLOAD_WAITS = (5, 15, 30, 60)
-OVERLOADED = ("Unusable provider response", "currently overloaded", "server_is_overloaded", "HTTP 429")
+# errors after which _create sends the same request (the same body and request id) again after the next of OVERLOAD_WAITS: a
+# busy provider, or a capture the witness recorded as failed (a failed capture is not charged, and the next create() of the
+# same request starts a new attempt of it); the waits are shared by all of them, then the error is raised
+OVERLOADED = ("Unusable provider response", "Recorded witness capture failed", "currently overloaded", "server_is_overloaded",
+              "HTTP 429")
 CREDENTIAL_SIGNS = ("credential", "subscription")
 
 
@@ -672,6 +683,8 @@ class StagePlan:
     merge_rounds: int = 1
     render_cap: int = 0
     tail: tuple[Step, ...] = ()  # patch rounds after the last step, outside the planner (run_tail)
+    ship_low_tilt: bool = True  # False: no ship-time low-object tilt (low_tilt); the shipped pitch is tilt.pitch's alone
+    playbook_all: bool = False  # True: the steps keep their nudge's PLAYBOOK on every photo, not only when slant-routed
 
 
 @dataclass
@@ -743,6 +756,59 @@ def normalize(source: str, wrapper: str = WRAPPER) -> str:
     return inner + "\n" + wrapper
 
 
+# Ship-time low-object tilt (Pipeline.low_tilt): where the photo pass leaves the module to ship level, an object whose box
+# (THREE.Box3 of the whole object) is less than LOW_TILT_HEIGHT as high as its larger width and depth, and not long and
+# thin (its smaller width and depth at least LOW_TILT_THIN of the larger), is tilted LOW_TILT degrees toward the cameras.
+# Decided by one probe render (draft_low_tilt); the rule itself runs in the shipped module's wrapper (low_tilt_block).
+LOW_TILT = 22
+LOW_TILT_HEIGHT = Fraction(1, 2)
+LOW_TILT_THIN = Fraction(1, 4)
+
+
+def low_tilt_block(probe: bool = False) -> str:
+    """The low-object rule as wrapper code, placed before the bake line of the shipped-form wrapper (before_bake): it reads
+    the box of the whole object as it stands there and turns it LOW_TILT degrees toward the cameras when the rule holds.
+    `probe`: instead of turning the object, it replaces it with a black unit cube when the rule holds, else with a slab a
+    quarter as high (read by tilt.probe_low)."""
+    rule = ("  {\n"
+            "    const lowSize = new THREE.Box3().setFromObject(root).getSize(new THREE.Vector3());\n"
+            "    const lowWide = Math.max(lowSize.x, lowSize.z);\n"
+            f"    const lowTilt = lowSize.y < {LOW_TILT_HEIGHT.numerator} / {LOW_TILT_HEIGHT.denominator} * lowWide && "
+            f"Math.min(lowSize.x, lowSize.z) >= {LOW_TILT_THIN.numerator} / {LOW_TILT_THIN.denominator} * lowWide;\n")
+    if probe:
+        return rule + ("    root.clear();\n"
+                       "    root.add(new THREE.Mesh(new THREE.BoxGeometry(1, lowTilt ? 1 : 1 / 4, 1),\n"
+                       "      new THREE.MeshBasicMaterial({ color: 0x000000 })));\n"
+                       "  }\n")
+    return rule + f"    if (lowTilt) root.rotation.set({LOW_TILT} * Math.PI / 180, 0, 0);\n  }}\n"
+
+
+def before_bake(source: str, block: str) -> str | None:
+    """`source` with `block` before the bake line of its wrapper's generate() (tilt.pitched_source's place), or None when
+    that generate() has no single bake line."""
+    head = source.rfind(tilt.GENERATE)
+    if head < 0 or source[head:].count(tilt.ANCHOR) != 1:
+        return None
+    at = head + source[head:].index(tilt.ANCHOR)
+    return source[:at] + block + source[at:]
+
+
+def draft_low_tilt(render: tilt.Render, source: str) -> int:
+    """LOW_TILT when the low-object rule holds for `source` (a module in its shipped form), read from one probe render
+    (low_tilt_block(probe=True), tilt.FB_PROBE: one front view), else 0 (the rule does not hold, the probe shows nothing,
+    a rejected render, any failure). Transport failures propagate as from every other render. No model call."""
+    probe = before_bake(source, low_tilt_block(True))
+    if probe is None:
+        return 0
+    try:
+        low = tilt.probe_low(render(probe, tilt.FB_PROBE))
+    except tilt.PASS_THROUGH:
+        raise
+    except Exception:  # noqa: BLE001  the decision only ever turns the module to ship; it must never cost one
+        return 0
+    return LOW_TILT if low else 0
+
+
 class Pipeline:
     def __init__(self, image: bytes, seed: int, calls: ModelCalls, renderer: Renderer) -> None:
         self.image = image
@@ -770,10 +836,11 @@ class Pipeline:
         self.end_reserve = 0.0
         self.gate_notes = ""
         self.cut = False  # below the full limit: True once a round is not sent at its planned model and effort (no tail)
-        self.p12_done = False  # PATCH12: True once the astra patch of round 12 goes out (no round runs after it), False
+        self.p12_done = False  # True once the astra patch of round 12 goes out (no round runs after it), False
         # again when its reply writes no module to gate (capped or invalid: the plan goes on)
         self.plan = StagePlan(drafts=(), steps=())
         self.salt = 0
+        self.end_others: list[Candidate] = []  # set by run_stages before the end steps
         self.capped: set[int] = set()  # request ids whose reply stopped at its output cap (incomplete, reason max_output_tokens)
 
     def wrap(self, raw: str, wrapper: str | None = None) -> str:
@@ -998,14 +1065,14 @@ class Pipeline:
             return False
         if LOW_BUDGET:  # below the full limit a gate ask is capped lower
             max_output = min(max_output, GATE_LOW_MAX_OUTPUT)
-        p12 = LOW_BUDGET and self.p12_done  # PATCH12: the gate of the astra module (no other gate runs after it)
+        p12 = LOW_BUDGET and self.p12_done  # the gate of the astra module (no other gate runs after it)
         if p12:
             max_output = min(max_output, P12_ASK_MAX_OUTPUT)
         asks = ((parent.shots[0], child.shots[0], GATE_ANGLES[0], True),
                 (child.shots[1], parent.shots[1], GATE_ANGLES[1], False))[:views]
         calls = [self.ask_call(request_id + offset, first, second, angle, max_output)
                  for offset, (first, second, angle, _) in enumerate(asks)]
-        if p12:  # PATCH12: all asks or none, each held at its full output cap (p12_cost) and admitted on the exact-cost line
+        if p12:  # all asks or none, each held at its full output cap (p12_cost) and admitted on the exact-cost line
             for call in calls:
                 call.reserve_output, call.p12 = call.max_output_tokens, True
             if not self.p12_fits([self.p12_cost(call) for call in calls]):
@@ -1074,7 +1141,7 @@ class Pipeline:
         admitted: list[Call | None] = []
         for call, sendable in zip(calls, self.under_limit(calls), strict=True):
             call.estimate = self.worst(call)
-            if getattr(call, "p12", False):  # PATCH12: the astra patch and its gate asks, on the exact-cost line (p12_reserve)
+            if getattr(call, "p12", False):  # the astra patch and its gate asks, on the exact-cost line (p12_reserve)
                 call.estimate = self.p12_cost(call)  # held at p12_cost (its full output cap), released by _dispatch's settle
                 admitted.append(call if self.p12_reserve(call.estimate) else None)
                 continue
@@ -1117,15 +1184,17 @@ class Pipeline:
 
     def _create(self, request_id: int, params: dict[str, Any]) -> Response:
         waits = iter(OVERLOAD_WAITS)
-        for attempt in range(JOIN_ATTEMPTS + len(OVERLOAD_WAITS)):
+        attempts = JOIN_ATTEMPTS + len(OVERLOAD_WAITS)
+        for attempt in range(attempts):
+            last = attempt == attempts - 1  # no attempt follows this one: whatever it meets is raised
             try:
                 return self.calls.create(request_id=request_id + self.salt, **params)
             except APITimeoutError:
-                if attempt == JOIN_ATTEMPTS - 1:
+                if attempt == JOIN_ATTEMPTS - 1 or last:
                     raise
             except APIError as error:
                 wait = next(waits, None)
-                if wait is None or not any(sign in str(error) for sign in OVERLOADED):
+                if wait is None or last or not any(sign in str(error) for sign in OVERLOADED):
                     raise
                 time.sleep(wait)
         raise AssertionError("unreachable")
@@ -1344,7 +1413,7 @@ class Pipeline:
                 "of it in every version of the module; never drop text that another version had.\n" + "\n".join(lines))
 
     def run_stages(self, plan: StagePlan) -> str:
-        if not self.slant_routed:  # rounds 3 and 5 keep their short guide only when a long thin object slants across the photo
+        if not self.slant_routed and not plan.playbook_all:  # rounds 3 and 5 keep their short guide only when a long thin object slants across the photo
             plan = replace(plan, steps=tuple(replace(step, nudge=step.nudge.replace(prompts.PLAYBOOK, "")) for step in plan.steps))
         self.plan = plan
         self.renderer.cap = plan.render_cap
@@ -1389,8 +1458,9 @@ class Pipeline:
                 return fallback_module(self.image)
             winner = shipped
             self.best_so_far = winner.source
+            self.end_others = [*survivors, *kept, *drafts]  # the modules fitted_last may walk back to
             with self.renderer.reserving(OPTIONAL_ROOM):
-                winner = self.speed_guard(pool, winner, [*survivors, *kept, *drafts])  # texture work under the limit
+                winner = self.speed_guard(pool, winner, self.end_others)  # texture and rebuilt-geometry work under the limits
                 self.best_so_far = winner.source
                 source = self.fitted_last(winner, plan)
             return source
@@ -1504,20 +1574,31 @@ class Pipeline:
         return None
 
     def speed_guard(self, pool: ThreadPoolExecutor, winner: Candidate, others: list[Candidate]) -> Candidate:
-        """The module to ship, chosen by its estimated texture work (texcost.texture_work: a pure function of the module
-        text, so a replay makes the same choice). Under texcost.LIMIT_MS: the winner, with no call and no render, so the
-        requests are exactly those of the pipeline without this guard. Over it: one patch-style speed repair of the winner
-        (speed_repair), kept when the edited module is under the limit and renders; else the nearest earlier module under
-        the limit (the winner's lineage first, then the lineages of the other survivors, the draft select's picks and the
-        drafts), never one the stretch checks flag; else the winner unchanged."""
+        """The module to ship, chosen by its estimated texture work (texcost.texture_work) and rebuilt-geometry work
+        (geocost.geometry_work), both pure functions of the module text, so a replay makes the same choice. Under both
+        limits: the winner, with no call and no render, so the requests are exactly those of the pipeline without this
+        guard. Texture work over texcost.LIMIT_MS: one patch-style speed repair of the winner (speed_repair), kept when the
+        edited module is under both limits and renders; else the nearest earlier module under both limits (lighter); else
+        the winner unchanged. Only the geometry estimate over geocost.LIMIT_MS (an open-ended rebuild loop): no call, the
+        nearest earlier module under both limits (lighter), else the winner unchanged."""
         if not winner.raw:
             return winner
         work = texcost.texture_work(winner.raw)
         if work is None or work.ms < texcost.LIMIT_MS:
-            return winner
+            cost = geocost.geometry_work(winner.raw)
+            if cost is None or cost.ms < geocost.LIMIT_MS:
+                return winner
+            return self.lighter(winner, others) or winner
         fast = self.speed_repair(pool, winner, work)
         if fast is not None:
             return fast
+        return self.lighter(winner, others) or winner
+
+    @staticmethod
+    def lighter(winner: Candidate, others: list[Candidate]) -> Candidate | None:
+        """The nearest earlier module under both limits (_light), never one the stretch checks flag: the winner's lineage
+        first, then the lineages of the other survivors, the draft select's picks and the drafts, at most SPEED_FALLBACKS
+        estimated; None when there is none."""
         seen = {id(winner)}
         checked = 0
         for start in (winner.parent, *others):
@@ -1526,11 +1607,10 @@ class Pipeline:
                 seen.add(id(node))
                 if node.raw and not _flagged(node.raw):
                     checked += 1
-                    earlier = texcost.texture_work(node.raw)
-                    if earlier is not None and earlier.ms < texcost.LIMIT_MS:
+                    if _light(node.raw):
                         return node
                 node = node.parent
-        return winner
+        return None
 
     def speed_repair(self, pool: ThreadPoolExecutor, winner: Candidate, work: texcost.Work) -> Candidate | None:
         """One Sol high call that edits the winner's texture code (SEARCH/REPLACE blocks, the patch rounds' system text,
@@ -1557,8 +1637,7 @@ class Pipeline:
         raw = fix_module(raw) if raw is not None else None  # before its first render
         if raw is None or _flagged(raw) or _nonuniform_scales(raw) > _nonuniform_scales(winner.raw):
             return None
-        after = texcost.texture_work(raw)
-        if after is None or after.ms >= texcost.LIMIT_MS:
+        if not _light(raw):  # under both limits (texture and rebuilt geometry)
             return None
         source = self.wrap(raw)
         try:
@@ -1567,17 +1646,81 @@ class Pipeline:
             return None
         return Candidate(f"{winner.name}.fast", source, b"", b"", raw, parent=winner)
 
+    def ship_pitch(self, source: str, front: bytes) -> str:
+        """The pitch of the module to ship: the photo-elevation pitch (tilt.pitch), and where that leaves the module level,
+        the low-object tilt (low_tilt). Renders only, the module as it is unless every check of a pass holds; at most one
+        pass changes it, so pitches never stack."""
+        shipped = tilt.pitch(self.renderer.render, self.image, source, front, FRONT_JUDGE)
+        if shipped != source or not self.plan.ship_low_tilt:  # off: the photo-elevation pitch only, no fixed low tilt
+            return shipped
+        return self.low_tilt(source)
+
+    def low_tilt(self, source: str) -> str:
+        """`source` (the module to ship in its fitted form, left level by the photo pass) with the low-object rule before
+        its bake (low_tilt_block) when the rule holds for it (draft_low_tilt: one probe render), its wrapper turns nothing
+        (no root rotation) and the model does not pitch its whole object itself (selfpitch.keeps_own_pitch: a forward X
+        rotation of selfpitch.MIN_DEGREES or more, or one that cannot be read); else `source` as it is. The rule runs in
+        the wrapper before the bake and the fit: the whole object turns LOW_TILT degrees toward the cameras, then it is
+        baked, centred and scaled uniformly into the unit box. A rejected probe keeps `source`; transport failures propagate
+        as from every other render. No model call."""
+        head = source.rfind(tilt.GENERATE)
+        if head < 0 or "root.rotation" in source[head:] or selfpitch.keeps_own_pitch(source):
+            return source
+        tilted = before_bake(source, low_tilt_block())
+        if tilted is None or draft_low_tilt(self.renderer.render, source) != LOW_TILT:
+            return source
+        return tilted
+
     def fitted_last(self, winner: Candidate, plan: StagePlan) -> str:
         if not winner.raw:
             return winner.source
         wrapper = chain_wrapper(plan.fill, True)
+        exceeded = self.renderer.exceeded
         source = self.wrap(winner.raw, wrapper)
         try:
             front = self.renderer.render(source, FRONT_JUDGE)
         except RenderRejected:
-            return winner.source
-        # photo-elevation pitch (tilt.py): renders only, at most 5; the module as it is unless every check passes
-        return tilt.pitch(self.renderer.render, self.image, source, front, FRONT_JUDGE)
+            if self.renderer.exceeded == exceeded:
+                return winner.source  # a rejection other than the validator's time limit: the winner as before
+            return self.walk_back(winner, wrapper)
+        shipped = self.ship_pitch(source, front)
+        if self.renderer.exceeded == exceeded:
+            return shipped  # no end render hit the time limit: exactly as before
+        return self.walk_back(winner, wrapper)
+
+    def walk_back(self, winner: Candidate, wrapper: str) -> str:
+        """An end render of the module to ship hit the validator's time limit (TIMEOUT_EXCEEDED, on any attempt):
+        that module is not shipped in any form. Walked back, in the order of lighter (the winner's lineage, latest first,
+        then the other survivors' lineages, the draft select's picks and the drafts), skipping a module the stretch checks
+        flag, one over either estimate (_light) and one already tried: the first module whose shipped form (the fit
+        wrapper, then ship_pitch) renders with no TIMEOUT_EXCEEDED is shipped as fitted_last ships the winner. A module
+        whose fit render is refused for another reason (the render cap, a validator rule) ships in its own chain form, which
+        rendered in its round. At most WALK_RENDERS modules are rendered; when none of them ships, the winner as before.
+        Renders only, no model call; every decision follows the recorded render verdicts."""
+        tried = {winner.raw}
+        rendered = 0
+        seen = {id(winner)}
+        for start in (winner.parent, *self.end_others):
+            node = start
+            while node is not None and id(node) not in seen and rendered < WALK_RENDERS:
+                seen.add(id(node))
+                if node.raw and node.raw not in tried and not _flagged(node.raw) and _light(node.raw):
+                    tried.add(node.raw)
+                    rendered += 1
+                    exceeded = self.renderer.exceeded
+                    source = self.wrap(node.raw, wrapper)
+                    try:
+                        front = self.renderer.render(source, FRONT_JUDGE)
+                    except RenderRejected:
+                        if self.renderer.exceeded == exceeded:
+                            return node.source
+                        node = node.parent
+                        continue
+                    shipped = self.ship_pitch(source, front)
+                    if self.renderer.exceeded == exceeded:
+                        return shipped
+                node = node.parent
+        return winner.source
 
     def drafts_kept(self, pool: ThreadPoolExecutor, drafts: list[Candidate], plan: StagePlan) -> list[Candidate]:
         ordered = self.select(pool, drafts, set(), len(drafts) - 1 if len(drafts) > plan.draft_keep else plan.draft_keep, SELECT_ID)
@@ -1594,7 +1737,7 @@ class Pipeline:
 
     def advance(self, pool: ThreadPoolExecutor, survivors: list[Candidate], step: Step, index: int) -> list[Candidate]:
         if self.p12_done:
-            self.cut = True  # PATCH12: no round runs after the astra patch of round 12
+            self.cut = True  # no round runs after the astra patch of round 12
             return survivors
         select_id = SELECT_ID + 10 * (index + 1)
         calls, names, owners = [], [], []
@@ -1614,7 +1757,7 @@ class Pipeline:
                 if LOW_BUDGET:
                     if not (self.fits(call, tuple(held), asks) and self.fits_hard(call, tuple(full))):
                         continue  # a rewrite is sent only with room left for the asks of the gate that judges it
-                    if step.patch and index == P12_STEP and not self.p12_done:  # PATCH12: the line sends round 12 here;
+                    if step.patch and index == P12_STEP and not self.p12_done:  # round 12, its planned call admitted:
                         call = self.p12_swap(call, request_id, parent, focus, extra, len(asks), tuple(full))
                     held += [self.worst(call), *asks]
                     full.append(self.worst(call, call.max_output_tokens))
@@ -1626,11 +1769,11 @@ class Pipeline:
                 made.append((parent, focus, extra))
                 owners.append(position)
         if any(one.model == ASTRA62 for one in calls):
-            self.p12_done = True  # PATCH12: the astra patch goes out now; gated below, then the rounds end
+            self.p12_done = True  # the astra patch goes out now; gated below, then the rounds end
         sent = self.budget.calls
         children = self.modules(pool, calls, names, bases if step.patch else None)
         if self.p12_done and all(child is None for child, one in zip(children, calls, strict=True) if one.model == ASTRA62):
-            self.p12_done = False  # PATCH12: a capped or invalid astra reply (no module to gate): the plan goes on (round 13+)
+            self.p12_done = False  # a capped or invalid astra reply (no module to gate): the plan goes on (round 13+)
         if LOW_BUDGET and (self.budget.calls == sent or any((one.model, one.effort) not in self.plan.steps[index].rewrites
                                                              for one in calls)):
             self.cut = True  # dropped, not admitted, lowered by the planner or sent at its fallback
@@ -1663,39 +1806,66 @@ class Pipeline:
 
     def p12_swap(self, call: Call, request_id: int, parent: Candidate, focus: str, extra: str, views: int,
                  full: tuple[float, ...]) -> Call:
-        """PATCH12, below the full limit, at round 12 once the line's own planned `call` is admitted: the astra patch of
-        `parent` - this round's own request with model gpt-6.2-astra (P12_EFFORT) and output cap P12_MAX_OUTPUT - in its
-        place when the exact-cost admission holds (p12_fits): the credits spent and held, the full-cap costs `full` of the
-        calls this round admitted before it, the astra patch at its full output cap and the `views` asks of its gate at
-        P12_ASK_MAX_OUTPUT (each priced by p12_cost on the request's own text and images) fit within the limit less
-        P12_ROOM, with the calls within the call limit. The patch and its asks are then held at the same p12_cost on that
-        line (run_stage, judge_pick: p12_reserve). Otherwise `call`, unchanged."""
+        """Below the full limit, at round 12 once the round's own planned `call` is admitted: the astra patch of
+        `parent` - this round's own request with model gpt-6.2-astra (P12_EFFORT) - in its place when the exact-cost
+        admission holds (p12_fits): the credits spent and held, the full-cap costs `full` of the calls this round admitted
+        before it, the astra patch at P12_MAX_OUTPUT and the `views` asks of its gate at P12_ASK_MAX_OUTPUT (each priced by
+        p12_estimate on the request's own text and images) fit within the limit less P12_ROOM, with the calls within the
+        call limit. Its output cap is then p12_cap's: the largest, at most P12_MAX_OUTPUT, at which the same calls priced by
+        p12_cost fit that line too, so the patch and its asks are held at p12_cost on that line (run_stage, judge_pick:
+        p12_reserve). Otherwise, or with a cap below P12_MIN_OUTPUT, `call`, unchanged."""
         astra = self.rewrite_call(request_id, ASTRA62, P12_EFFORT, parent, focus, extra, True)
         astra.max_output_tokens = P12_MAX_OUTPUT
         astra.reserve_output, astra.p12 = P12_MAX_OUTPUT, True
-        asks = [self.p12_cost(self.ask_call(0, b"", b"", angle, P12_ASK_MAX_OUTPUT))
+        asks = [self.ask_call(0, b"", b"", angle, P12_ASK_MAX_OUTPUT)
                 for angle in GATE_ANGLES[:views]]  # the gate asks judge_pick sends for the astra module
-        return astra if self.p12_fits([*full, self.p12_cost(astra), *asks]) else call
+        if not self.p12_fits([*full, self.p12_estimate(astra), *map(self.p12_estimate, asks)]):
+            return call
+        held = [*full, *map(self.p12_cost, asks)]
+        cap = self.p12_cap(astra, held)
+        if cap < P12_MIN_OUTPUT:
+            return call
+        astra.max_output_tokens = astra.reserve_output = cap
+        return astra if self.p12_fits([*held, self.p12_cost(astra)]) else call
 
-    def p12_cost(self, call: Call) -> float:
-        """PATCH12's one price for the astra patch and its gate asks (p12_swap, run_stage, judge_pick): pricing.json credits
-        (budget.call_credits, long-context rates included) at the call's full output cap for an input of
-        int(text chars / P12_CHARS_PER_TOKEN) + P12_TOKENS_PER_IMAGE per image, the live F-line estimate. Every other call
-        keeps worst() (chars / 3 + 3,000 per image)."""
+    def p12_cap(self, call: Call, others: Sequence[float]) -> int:
+        """The largest output cap, at most P12_MAX_OUTPUT, at which p12_cost(call) fits within the limit less P12_ROOM next
+        to the credits spent and held and `others`. Each output token taken off the cap takes at least the model's lower
+        output price off p12_cost."""
+        call.max_output_tokens = P12_MAX_OUTPUT
+        cost = self.p12_cost(call) + sum(others)
+        with self.budget._lock:
+            over = self.budget.credits + self.budget._reserved_credits + cost - (CREDIT_LIMIT - P12_ROOM)
+        if over <= 0:
+            return P12_MAX_OUTPUT
+        weights = PRICING["models"][call.model]
+        return P12_MAX_OUTPUT - math.ceil(over / min(weights["output_credits_per_token"],
+                                                     weights["long_output_credits_per_token"]))
+
+    def p12_estimate(self, call: Call) -> float:
+        """The astra patch's and its gate asks' admission price (p12_swap): pricing.json credits (budget.call_credits,
+        long-context rates included) at the call's output cap for an input of int(text chars / P12_CHARS_PER_TOKEN) +
+        P12_TOKENS_PER_IMAGE per image, the patch-round estimate."""
         text_chars = len(call.instructions) + sum(len(c.get("text", "")) for c in call.content)
         images = sum(1 for c in call.content if c["type"] == "input_image")
         return call_credits(call.model, int(text_chars / P12_CHARS_PER_TOKEN) + images * P12_TOKENS_PER_IMAGE,
                             call.max_output_tokens)
 
+    def p12_cost(self, call: Call) -> float:
+        """The one price the astra patch and its gate asks are held at (p12_swap, run_stage, judge_pick): the larger of
+        p12_estimate and worst()'s at the call's output cap (chars / 3 + 3,000 per image, the input held for every other
+        call). So these calls are never held below what the full-cap check would hold for them."""
+        return max(self.p12_estimate(call), self.worst(call, call.max_output_tokens))
+
     def p12_fits(self, estimates: Sequence[float]) -> bool:
-        """PATCH12's exact-cost line: whether calls costing `estimates` (each at its full output cap) fit next to the
+        """The exact-cost line: whether calls costing `estimates` (each at its full output cap) fit next to the
         credits spent and held within the limit less P12_ROOM, and next to the calls made and held within the call limit."""
         with self.budget._lock:
             return (self.budget.calls + self.budget._reserved_calls + len(estimates) <= CALL_LIMIT
                     and self.budget.credits + self.budget._reserved_credits + sum(estimates) <= CREDIT_LIMIT - P12_ROOM)
 
     def p12_reserve(self, estimate: float) -> bool:
-        """Budget.reserve on PATCH12's exact-cost line (p12_fits) instead of SAFETY or HARD_ROOM."""
+        """Budget.reserve on the exact-cost line (p12_fits) instead of SAFETY or HARD_ROOM."""
         with self.budget._lock:
             if (self.budget.calls + self.budget._reserved_calls + 1 > CALL_LIMIT
                     or self.budget.credits + self.budget._reserved_credits + estimate > CREDIT_LIMIT - P12_ROOM):
@@ -1815,3 +1985,13 @@ def estimate(call: Call) -> float:
 def _flagged(raw: str) -> bool:
     """The shipped-module check's flags (unflagged): a whole-object non-uniform scale, or one made by edits."""
     return stretches_whole_object(raw) or stretches_by_edits(raw)
+
+
+def _light(raw: str) -> bool:
+    """Under both speed limits - the texture estimate is known and under texcost.LIMIT_MS, and the rebuilt-geometry
+    estimate is under geocost.LIMIT_MS (a text it cannot read takes no decision)."""
+    work = texcost.texture_work(raw)
+    if work is None or work.ms >= texcost.LIMIT_MS:
+        return False
+    cost = geocost.geometry_work(raw)
+    return cost is None or cost.ms < geocost.LIMIT_MS

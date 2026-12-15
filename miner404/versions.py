@@ -45,14 +45,41 @@ ACTIVE_PLAN = _replace(ACTIVE_PLAN, steps=tuple(_replace(step, nudge=step.nudge 
 ACTIVE_PLAN = _replace(ACTIVE_PLAN, tail=(ACTIVE_PLAN.steps[-1],) * 2)
 
 
-# The round-10 winner's plan as submitted (team-15cd7f/proj-2d3e65 @6d73303b), byte for byte.
+# The round-11 chain holder's plan as submitted (team-15cd7f/proj-d0c673 @2a218518), byte for byte.
 HOLDER_PLAN = ACTIVE_PLAN
 
-# Rounds 4 and 5 also get the small-details nudge of rounds 6-17 (2026-12-13): the judge's notes on the holder's lost
-# duels name simplified or missing small details most, and below the full limit rounds 9-17 are the first to be cut.
+# Rounds 4 and 5 also get the small-details nudge of rounds 6-17 (2026-12-13): the judge's notes on the round-10 winner's
+# lost duels name simplified or missing small details most, and below the full limit rounds 9-17 are the first to be cut.
 # Round 5 keeps its PLAYBOOK after the nudge (dropped unless the photo is slant-routed, as before).
 _DETAIL_NUDGE = HOLDER_PLAN.steps[5].nudge
 assert _DETAIL_NUDGE.startswith(" Before anything else, compare the reference photo") and not HOLDER_PLAN.steps[3].nudge
 DETAIL4_PLAN = _replace(HOLDER_PLAN, steps=tuple(_replace(step, nudge=_DETAIL_NUDGE + step.nudge) if index in (3, 4) else step
                                                  for index, step in enumerate(HOLDER_PLAN.steps)))
-ACTIVE_PLAN = DETAIL4_PLAN
+
+# DETAIL4_PLAN with the shipped pitch matched to the photo only (2026-12-15): tilt.pitch (8, 15 or 22 degrees when the
+# photo shows a low object from above), without the fixed 22-degree low-object tilt where tilt.pitch keeps it level.
+DETAIL4_PHOTO_PLAN = _replace(DETAIL4_PLAN, ship_low_tilt=False)
+
+# The PLAYBOOK on every photo in rounds 3 to 7 (upstream: rounds 3 and 5), without its last bullet (2026-12-15). Upstream
+# drops it unless the photo is slant-routed: 13 of the 128 round-11 photos, 3 of the 23 the holder lost most. Its bullets
+# name the holder's usual losses (parts out of place or off size, deleted parts, simplified patterns, colour shifts), while
+# the dropped bullet ("No effect: parts under about 2%") contradicts the judge's notes on those losses (cup holder, side
+# buttons, LED strip). Rounds 6 and 7 keep their small-details nudge first.
+_PLAYBOOK_SMALL = "\n- No effect: parts under about 2% of the object's size."
+assert _PLAYBOOK.endswith(_PLAYBOOK_SMALL)
+
+
+def _playbook_rounds_3_to_7(plan):
+    assert [index for index, step in enumerate(plan.steps) if _PLAYBOOK in step.nudge] == [2, 4]
+    return _replace(plan, playbook_all=True, steps=tuple(
+        _replace(step, nudge=step.nudge.replace(_PLAYBOOK, "") + _PLAYBOOK[:-len(_PLAYBOOK_SMALL)]) if 2 <= index <= 6 else step
+        for index, step in enumerate(plan.steps)))
+
+
+PLAYBOOK_ALL_PLAN = _playbook_rounds_3_to_7(HOLDER_PLAN)
+
+# The same on DETAIL4_PHOTO_PLAN (2026-12-15, for the submission copy of this tree): rounds 4 to 7 put the small-details
+# nudge first, then the PLAYBOOK; round 3 has the PLAYBOOK alone.
+DETAIL4_PHOTO_PLAYBOOK_PLAN = _playbook_rounds_3_to_7(DETAIL4_PHOTO_PLAN)
+
+ACTIVE_PLAN = DETAIL4_PHOTO_PLAYBOOK_PLAN

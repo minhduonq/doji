@@ -1,10 +1,7 @@
-Third-party notices
+# Third-party notices
 
-This software is derived from Olauge-Secret/chaffinch-mere-bank (https://github.com/Olauge-Secret/chaffinch-mere-bank),
-used under the MIT License below.
-
-miner404/patch.py and the SEARCH/REPLACE edit request text in miner404/prompts.py come from a project
-released under the MIT License below.
+`miner404/patch.py` and the SEARCH/REPLACE edit request text in `miner404/prompts.py` come from a
+project released under the MIT License below.
 
 MIT License
 

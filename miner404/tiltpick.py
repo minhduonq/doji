@@ -9,6 +9,9 @@ from PIL import Image, ImageFilter
 ELEV = (0, 10, 20, 30, 40)
 G = 128
 SHADE_W, FIT_MIN, GAIN_MIN = 0.5, 0.5, 0.05
+MP_GAIN_MIN = 0.03
+MP_PITCH = {10: 15, 20: 15, 30: 22, 40: 22}
+MP_TOP = 0.65
 TILE = 256
 LOW_LINE = re.compile(r"  if \(__low\.y < 0\.5 \* Math\.max\(__low\.x, __low\.z\)[^\n]*\) root\.rotation\.x = \d+ \* Math\.PI / 180;\n")
 
@@ -148,6 +151,14 @@ def mid_angle(image: bytes, tiles: list[bytes]) -> tuple[int, dict]:
     return 0, info
 
 
+def mild_pitch(info: dict) -> int:
+    if "elev" not in info:
+        return 0
+    if info["elev"] >= 10 and info["gain"] >= MP_GAIN_MIN and max(info["fits"]) >= FIT_MIN:
+        return MP_PITCH.get(info["elev"], 0)
+    return 0
+
+
 def split_grid(grid: bytes, count: int = 5, size: int = TILE) -> list[bytes]:
     sheet = Image.open(io.BytesIO(grid)).convert("RGB")
     cols = int(np.ceil(np.sqrt(count)))
@@ -165,13 +176,18 @@ def add_mid_tilt(source: str | None, image: bytes, render_grid, passthrough: tup
         if not source:
             return source
         m = LOW_LINE.search(source)
-        if m is None or LOW_LINE.search(source, m.end()) is not None or "__low.y <= 0.7" in source or "__low.y < 0.63" in source:
+        if m is None or LOW_LINE.search(source, m.end()) is not None or "__low.y <= 0.7" in source or "__low.y < 0.63" in source or "__low.y < 0.65" in source:
             return source
-        angle, _ = mid_angle(image, split_grid(render_grid(source[:m.start()] + source[m.end():])))
+        angle, info = mid_angle(image, split_grid(render_grid(source[:m.start()] + source[m.end():])))
         if not angle:
-            return source
-        line = (f"  else if (__low.y >= 0.5 * Math.max(__low.x, __low.z) && __low.y < 0.55 * Math.max(__low.x, __low.z)) root.rotation.x = 30 * Math.PI / 180;\n"
-                f"  else if (__low.y >= 0.55 * Math.max(__low.x, __low.z) && __low.y < 0.63 * Math.max(__low.x, __low.z)) root.rotation.x = {angle} * Math.PI / 180;\n")
+            mild = mild_pitch(info)
+            if not mild:
+                return source
+            line = (f"  else if (__low.y >= 0.5 * Math.max(__low.x, __low.z) && __low.y < {MP_TOP} * Math.max(__low.x, __low.z) && Math.min(__low.x, __low.z) >= 0.25 * Math.max(__low.x, __low.z)) "
+                    f"root.rotation.x = {mild} * Math.PI / 180;\n")
+            return source[:m.end()] + line + source[m.end():]
+        line = (f"  else if (__low.y >= 0.5 * Math.max(__low.x, __low.z) && __low.y < 0.55 * Math.max(__low.x, __low.z) && Math.min(__low.x, __low.z) >= 0.25 * Math.max(__low.x, __low.z)) root.rotation.x = 30 * Math.PI / 180;\n"
+                f"  else if (__low.y >= 0.55 * Math.max(__low.x, __low.z) && __low.y < 0.63 * Math.max(__low.x, __low.z) && Math.min(__low.x, __low.z) >= 0.25 * Math.max(__low.x, __low.z)) root.rotation.x = {angle} * Math.PI / 180;\n")
         return source[:m.end()] + line + source[m.end():]
     except passthrough:
         raise

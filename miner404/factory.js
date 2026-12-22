@@ -251,42 +251,5 @@ function factory404(THREE) {
   F.group = function (parent, p, r) { const g = new THREE.Group(); if (p) g.position.set(...p); if (r) g.rotation.set(...r); if (parent) parent.add(g); return g; };
   // Thin dark seam / groove line along a path of points (for panel gaps, stitches, edges).
   F.seam = function (parent, points, width, color) { return F.add(parent, F.tube(points, width || 0.004, { rseg: 6 }), F.mat(color == null ? 0x2a2a2a : color, { rough: 0.8 })); };
-  // Text: a built-in 5x8 pixel font (A-Z, a-z, 0-9 and common signs; one glyph = 8 rows of 5 dots, row 7 = descenders).
-  const FONT_KEYS = ' ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,:;!?-+/\'"()&%#@$*=_<>[]°';
-  const FONT_ROWS = '00000000>AAOAAA0NAANAAN0>A@@@A>0NAAAAAN0O@@N@@O0O@@N@@@0>A@GAA?0AAAOAAA0>44444>072222B<0ABDHDBA0@@@@@@O0AKEEAAA0AAIECAA0>AAAAA>0NAAN@@@0>AAAEB=0NAANDBA0?@@>11N0O4444440AAAAAA>0AAAAA:40AAAEEE:0AA:4:AA0AA:44440O1248@O000>1?A?0@@FIAAN000>@@A>011=CAA?000>AO@>0698L888000?AA?1>@@FIAAA040<444>0206222B<@@BDHDB0<44444>000JEEEE000FIAAA000>AAA>000NAAN@@00?AA?1100FI@@@000>@>1N088L8896000AAAC=000AAA:4000AAEE:000A:4:A000AAA?1>00O248O0>ACEIA>04<4444>0>A1248O0O2421A>026:BO220O@N11A>068@NAA>0O1248880>AA>AA>0>AA?12<000000<<000000<<80<<0<<000<<0<<8044444040>A124040000O0000044O440011248@@044800000::0000002488842084222480<BD8EB=0HI248C30::O:O::0>AGEG@>04?D>5N4004E>E40000O0O000000000O0248@842084212480>88888>0>22222>0<BB<0000';
-  const glyphAt = (ch) => { let i = FONT_KEYS.indexOf(ch); if (i < 0) i = FONT_KEYS.indexOf(ch.toUpperCase()); return i; };  // -1: not in the font (other scripts), drawn by hand
-  // Width in pixels of text drawn at `dot` pixels per font dot with `spacing` dots between letters.
-  F.textWidth = function (text, dot, spacing) { const d = Math.max(1, Math.round(dot || 2)), s = spacing == null ? 1 : spacing, n = String(text).length; return n ? (n * (5 + s) - s) * d : 0; };
-  // Draw text with `set` (the first argument of an F.paint callback); x, y = top-left in pixels, y runs downward. Returns the width.
-  F.text = function (set, text, x, y, dot, hex, o) {
-    o = o || {}; const d = Math.max(1, Math.round(dot || 2)), s = o.spacing == null ? 1 : o.spacing, w = o.bold ? 2 * d : d;
-    let cx = Math.round(x); const cy = Math.round(y);
-    for (const ch of String(text)) {
-      const g = glyphAt(ch);
-      for (let r = 0; g >= 0 && r < 8; r++) {
-        const bits = FONT_ROWS.charCodeAt(g * 8 + r) - 48;
-        for (let c = 0; c < 5; c++) if (bits & (16 >> c)) for (let dy = 0; dy < d; dy++) for (let dx = 0; dx < w; dx++) set(cx + c * d + dx, cy + r * d + dy, hex);
-      }
-      cx += (5 + s) * d;
-    }
-    return cx - Math.round(x) - s * d;
-  };
-  // A label texture: one line or an array of lines, centered (or align: 'left'), largest dot size that fits unless `dot` is given.
-  F.label = function (lines, o) {
-    o = o || {}; const ls = Array.isArray(lines) ? lines.map(String) : String(lines).split('\n');
-    const longest = Math.max(1, ...ls.map((t) => t.length));
-    const fit = (m) => Math.floor(Math.min((m * 0.9) / (longest * 6), (m * 0.9) / (ls.length * 10)));
-    const n = o.size || (fit(256) >= 3 ? 256 : 512);  // long text: 512, so each font dot stays at least 3 pixels
-    const dot = o.dot || Math.max(1, fit(n));
-    const lh = 10 * dot, total = ls.length * lh - 2 * dot;
-    return F.paint(n, o.bg == null ? 0xffffff : o.bg, (set) => {
-      let y = Math.floor((n - total) / 2);
-      for (const t of ls) {
-        const w = F.textWidth(t, dot, o.spacing);
-        F.text(set, t, o.align === 'left' ? Math.floor(n * 0.05) : Math.floor((n - w) / 2), y, dot, o.color == null ? 0x111111 : o.color, o);
-        y += lh;
-      }
-    });
-  };
   return F;
 }

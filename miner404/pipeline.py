@@ -119,6 +119,8 @@ LOW_ROUND_COST = {("gpt-6.2-sol", "max"): (14600, 9125), ("gpt-6.2-astra", "high
 # the plan's own, byte for byte. p12_done is set by the call's p12 flag (advance): the la rounds 7 and 9 also send
 # gpt-6.2-astra patches and must not stop the plan.
 ASTRA62 = "gpt-6.2-astra"
+PE_FROM = 7  # from round 8 on ...
+PE_CHARS = 40000  # ... a Sol whole rewrite of a module longer than this goes out as a SEARCH/REPLACE patch edit
 LA_CAP = 8000  # la (port_la.py): output cap of a late gpt-6.2-astra SEARCH/REPLACE detail edit
 P12_EFFORT = "high"
 P12_STEP = -1  # no round-12 astra patch: the rounds run on while the budget allows
@@ -1865,6 +1867,9 @@ class Pipeline:
         if self.p12_done:
             self.cut = True  # PATCH12: no round runs after the astra patch of round 12
             return survivors
+        if (not step.patch and index >= PE_FROM and step.rewrites and step.rewrites[0][0] == SOL
+                and survivors and len(survivors[0].raw or "") > PE_CHARS):
+            step = replace(step, patch=True)  # a large module gets one SEARCH/REPLACE edit instead of a whole rewrite
         select_id = SELECT_ID + 10 * (index + 1)
         calls, names, owners = [], [], []
         made: list[tuple[Candidate, str, str]] = []  # each call's parent, focus and extra (for a re-send of a capped max rewrite)

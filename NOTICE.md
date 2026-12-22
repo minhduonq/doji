@@ -1,5 +1,8 @@
 # Third-party notices
 
+The pipeline is derived from bottleneck-earbud/wheatear-tarn-knowe (https://github.com/bottleneck-earbud/wheatear-tarn-knowe),
+used under the MIT License below.
+
 `miner404/patch.py` and the SEARCH/REPLACE edit request text in `miner404/prompts.py` come from a
 project released under the MIT License below.
 

@@ -26,7 +26,7 @@ def to_jpeg(image: Image.Image | bytes) -> bytes:
     return buffer.getvalue()
 
 
-def zoomed_views(grid: bytes, columns: int = 2, rows: int = 2) -> list[bytes]:
+def zoomed_views(grid: bytes, columns: int = 2, rows: int = 2, paint: bytes | None = None) -> list[bytes]:
     image = Image.open(io.BytesIO(grid)).convert("RGB")
     pixels = np.asarray(image)
     width, height = image.width // columns, image.height // rows
@@ -41,6 +41,7 @@ def zoomed_views(grid: bytes, columns: int = 2, rows: int = 2) -> list[bytes]:
     sides = [max(box[2] - box[0], box[3] - box[1]) for box in boxes if box is not None]
     side = min(min(width, height), int(max(sides, default=min(width, height)) * 1.16) + 2)
     output = min(VIEW_MAX, max(VIEW_MIN, side))
+    painted = Image.open(io.BytesIO(paint)).convert("RGB") if paint is not None else None
     views = []
     for index, box in enumerate(boxes):
         row, column = divmod(index, columns)
@@ -49,7 +50,7 @@ def zoomed_views(grid: bytes, columns: int = 2, rows: int = 2) -> list[bytes]:
         center_y = (box[1] + box[3]) // 2 if box else tile_top + height // 2
         left = min(max(center_x - side // 2, tile_left), tile_left + width - side)
         top = min(max(center_y - side // 2, tile_top), tile_top + height - side)
-        crop = image.crop((left, top, left + side, top + side))
+        crop = (painted if paint is not None else image).crop((left, top, left + side, top + side))
         if side != output:
             crop = crop.resize((output, output), Image.Resampling.LANCZOS)
         views.append(to_jpeg(crop))
@@ -84,3 +85,37 @@ def object_closeup(image: bytes) -> bytes | None:
     scale = CLOSEUP_SIDE / max(crop.size)
     return to_jpeg(crop.resize((max(1, round(crop.width * scale)), max(1, round(crop.height * scale))),
                                Image.Resampling.LANCZOS))
+
+
+def photo_background(image: bytes) -> str | None:
+    rgb = np.asarray(Image.open(io.BytesIO(image)).convert("RGB"), dtype=np.uint8)
+    border = np.concatenate([rgb[:16].reshape(-1, 3), rgb[-16:].reshape(-1, 3), rgb[:, :16].reshape(-1, 3), rgb[:, -16:].reshape(-1, 3)])
+    colour = np.median(border, axis=0).astype(int)
+    if colour.min() >= 245:
+        return None
+    return "%02x%02x%02x" % tuple(int(v) for v in colour)
+
+
+def object_square(image: bytes) -> Image.Image:
+    photo = Image.open(io.BytesIO(image)).convert("RGB")
+    small = np.asarray(photo.resize((256, 256), Image.Resampling.BILINEAR), dtype=np.float32)
+    border = np.concatenate([small[0], small[-1], small[:, 0], small[:, -1]])
+    mask = np.sqrt(((small - np.median(border, axis=0)) ** 2).sum(axis=2)) > 30.0
+    if not 0.002 < mask.mean() < 0.95:
+        return photo
+    ys, xs = np.flatnonzero(mask.any(axis=1)), np.flatnonzero(mask.any(axis=0))
+    side = max(int(xs[-1] - xs[0]), int(ys[-1] - ys[0])) * 1.16 + 2
+    cx, cy = (xs[0] + xs[-1] + 1) / 2, (ys[0] + ys[-1] + 1) / 2
+    side = min(256.0, side)
+    left = min(max(0.0, cx - side / 2), 256.0 - side); top = min(max(0.0, cy - side / 2), 256.0 - side)
+    k = photo.width / 256
+    return photo.crop((int(left * k), int(top * k), int((left + side) * k), int((top + side) * k)))
+
+
+def side_by_side(photo: Image.Image, view: bytes) -> bytes:
+    right = Image.open(io.BytesIO(view)).convert("RGB")
+    size = right.height
+    left = photo.resize((size, size), Image.Resampling.LANCZOS)
+    sheet = Image.new("RGB", (2 * size + 6, size), (255, 255, 255))
+    sheet.paste(left, (0, 0)); sheet.paste(right.resize((size, size)), (size + 6, 0))
+    return to_jpeg(sheet)

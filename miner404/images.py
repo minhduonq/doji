@@ -27,6 +27,7 @@ def to_jpeg(image: Image.Image | bytes) -> bytes:
 
 
 def zoomed_views(grid: bytes, columns: int = 2, rows: int = 2, paint: bytes | None = None) -> list[bytes]:
+    """Close-ups framed on the white render `grid`; cut from `paint` (the same views on another background) when given."""
     image = Image.open(io.BytesIO(grid)).convert("RGB")
     pixels = np.asarray(image)
     width, height = image.width // columns, image.height // rows
@@ -88,6 +89,7 @@ def object_closeup(image: bytes) -> bytes | None:
 
 
 def photo_background(image: bytes) -> str | None:
+    """bg (12-08): the photo's background colour as a hex string (median of a 16-pixel border), or None when it is near white."""
     rgb = np.asarray(Image.open(io.BytesIO(image)).convert("RGB"), dtype=np.uint8)
     border = np.concatenate([rgb[:16].reshape(-1, 3), rgb[-16:].reshape(-1, 3), rgb[:, :16].reshape(-1, 3), rgb[:, -16:].reshape(-1, 3)])
     colour = np.median(border, axis=0).astype(int)
@@ -97,6 +99,7 @@ def photo_background(image: bytes) -> str | None:
 
 
 def object_square(image: bytes) -> Image.Image:
+    """sbs (12-08): a square crop of the photo around the object (8% padding), or the whole photo when no object is found."""
     photo = Image.open(io.BytesIO(image)).convert("RGB")
     small = np.asarray(photo.resize((256, 256), Image.Resampling.BILINEAR), dtype=np.float32)
     border = np.concatenate([small[0], small[-1], small[:, 0], small[:, -1]])
@@ -113,6 +116,7 @@ def object_square(image: bytes) -> Image.Image:
 
 
 def side_by_side(photo: Image.Image, view: bytes) -> bytes:
+    """sbs: [photo crop | module view] at the same size, 6 px white gap."""
     right = Image.open(io.BytesIO(view)).convert("RGB")
     size = right.height
     left = photo.resize((size, size), Image.Resampling.LANCZOS)

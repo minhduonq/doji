@@ -86,3 +86,12 @@ _VPS = list(ACTIVE_PLAN.steps)
 assert _VPS[5].rewrites and not _VPS[5].patch and _VPS[5].rewrites[0][1] == 'max' and _VP not in _VPS[5].nudge
 _VPS[5] = _replace(_VPS[5], nudge=_VPS[5].nudge + _VP)
 ACTIVE_PLAN = _replace(ACTIVE_PLAN, steps=tuple(_VPS))
+
+
+# scene photos (pipeline.run): rounds 7 and 9 (the keep-every-part edits) on gpt-6.3-astra high; ACTIVE_PLAN_BASE keeps gpt-6.2-astra
+ACTIVE_PLAN_BASE = ACTIVE_PLAN
+_G63 = list(ACTIVE_PLAN.steps)
+for _i in (6, 8):
+    assert _G63[_i].rewrites == (("gpt-6.2-astra", "high"),), _G63[_i].rewrites
+    _G63[_i] = _replace(_G63[_i], rewrites=(("gpt-6.3-astra", "high"),))
+ACTIVE_PLAN = _replace(ACTIVE_PLAN, steps=tuple(_G63))

@@ -1,3 +1,10 @@
+"""Mid-height tilt (rule R').
+
+After the pipeline has its final module: render the module without its low-object tilt from the front at camera
+elevations 0/10/20/30/40 degrees, compare each silhouette (plus its darker half) with the object's silhouette in the
+prompt photo, and when the photo is clearly seen from above (strong match at 20-40 degrees) add one line that tilts a
+mid-height object (height <= 0.7 x its width or depth) 15 or 22 degrees toward the cameras. Low objects keep the
+existing 15-degree tilt. Any failure leaves the module unchanged. Our own code (numpy + Pillow only)."""
 from __future__ import annotations
 
 import io
@@ -7,11 +14,11 @@ import numpy as np
 from PIL import Image, ImageFilter
 
 ELEV = (0, 10, 20, 30, 40)
-G = 128
+G = 128  # normalised comparison grid
 SHADE_W, FIT_MIN, GAIN_MIN = 0.5, 0.5, 0.05
-MP_GAIN_MIN = 0.03
-MP_PITCH = {10: 15, 20: 15, 30: 22, 40: 22}
-MP_TOP = 0.65
+MP_GAIN_MIN = 0.03  # mp: the lower bar of the fork's photo pitch
+MP_PITCH = {10: 15, 20: 15, 30: 22, 40: 22}  # mp: best elevation -> pitch
+MP_TOP = 0.65  # mp: mid-height band upper limit (height / max(width, depth))
 TILE = 256
 LOW_LINE = re.compile(r"  if \(__low\.y < 0\.5 \* Math\.max\(__low\.x, __low\.z\)[^\n]*\) root\.rotation\.x = \d+ \* Math\.PI / 180;\n")
 
@@ -129,6 +136,7 @@ def iou(a, b):
 
 
 def mid_angle(image: bytes, tiles: list[bytes]) -> tuple[int, dict]:
+    """Angle for a mid-height object (0 = none) from the prompt photo and the five elevation renders."""
     p = photo_mask(image)
     goal = normalise(*p) if p else None
     if goal is None:
@@ -152,6 +160,7 @@ def mid_angle(image: bytes, tiles: list[bytes]) -> tuple[int, dict]:
 
 
 def mild_pitch(info: dict) -> int:
+    """mp: pitch for a mid-height object that R' leaves level, from mid_angle's own reading of the five tiles (0 = none)."""
     if "elev" not in info:
         return 0
     if info["elev"] >= 10 and info["gain"] >= MP_GAIN_MIN and max(info["fits"]) >= FIT_MIN:
@@ -160,6 +169,7 @@ def mild_pitch(info: dict) -> int:
 
 
 def split_grid(grid: bytes, count: int = 5, size: int = TILE) -> list[bytes]:
+    """Tiles of a multi-view render: ceil(sqrt(n)) columns, row by row, no gap."""
     sheet = Image.open(io.BytesIO(grid)).convert("RGB")
     cols = int(np.ceil(np.sqrt(count)))
     out = []
@@ -172,6 +182,9 @@ def split_grid(grid: bytes, count: int = 5, size: int = TILE) -> list[bytes]:
 
 
 def add_mid_tilt(source: str | None, image: bytes, render_grid, passthrough: tuple = ()) -> str | None:
+    """source with the mid-height tilt line added when the photo calls for it; unchanged on any doubt or failure.
+    render_grid(untilted_source) -> PNG grid of the five elevation views. Exceptions in passthrough (infrastructure
+    errors the pipeline already hands to the runtime) are re-raised; every other failure keeps the module as it is."""
     try:
         if not source:
             return source
@@ -180,14 +193,14 @@ def add_mid_tilt(source: str | None, image: bytes, render_grid, passthrough: tup
             return source
         angle, info = mid_angle(image, split_grid(render_grid(source[:m.start()] + source[m.end():])))
         if not angle:
-            mild = mild_pitch(info)
+            mild = mild_pitch(info)  # mp
             if not mild:
                 return source
             line = (f"  else if (__low.y >= 0.5 * Math.max(__low.x, __low.z) && __low.y < {MP_TOP} * Math.max(__low.x, __low.z) && Math.min(__low.x, __low.z) >= 0.25 * Math.max(__low.x, __low.z)) "
                     f"root.rotation.x = {mild} * Math.PI / 180;\n")
             return source[:m.end()] + line + source[m.end():]
-        line = (f"  else if (__low.y >= 0.5 * Math.max(__low.x, __low.z) && __low.y < 0.55 * Math.max(__low.x, __low.z) && Math.min(__low.x, __low.z) >= 0.25 * Math.max(__low.x, __low.z)) root.rotation.x = 30 * Math.PI / 180;\n"
-                f"  else if (__low.y >= 0.55 * Math.max(__low.x, __low.z) && __low.y < 0.63 * Math.max(__low.x, __low.z) && Math.min(__low.x, __low.z) >= 0.25 * Math.max(__low.x, __low.z)) root.rotation.x = {angle} * Math.PI / 180;\n")
+        line = (f"  else if (__low.y >= 0.5 * Math.max(__low.x, __low.z) && __low.y < 0.55 * Math.max(__low.x, __low.z)) root.rotation.x = 30 * Math.PI / 180;\n"
+                f"  else if (__low.y >= 0.55 * Math.max(__low.x, __low.z) && __low.y < 0.63 * Math.max(__low.x, __low.z)) root.rotation.x = {angle} * Math.PI / 180;\n")
         return source[:m.end()] + line + source[m.end():]
     except passthrough:
         raise

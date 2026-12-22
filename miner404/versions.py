@@ -1,7 +1,3 @@
-from io import BytesIO
-
-from PIL import Image
-
 from .pipeline import Draft, StagePlan, Step
 
 ACTIVE_PLAN = StagePlan(
@@ -54,15 +50,11 @@ _P14 = 14
 assert len(ACTIVE_PLAN.steps) >= _P14
 ACTIVE_PLAN = _replace(ACTIVE_PLAN, steps=ACTIVE_PLAN.steps[:_P14])
 
-_LA2_FULL = ' This is a correction of the current module, not a new design: return the complete module, built from the current code. Keep every part the module has now; never remove, merge or simplify a part to make a fix easier, and never start over. Modify the existing code part by part where it differs from the photo (part shapes, sizes and positions, edges and rims, holes, joints, trims, text and surface detail).'
-_LA2 = list(ACTIVE_PLAN.steps)
+_R25 = list(ACTIVE_PLAN.steps)
 for _i in (1, 4):
-    assert _LA2[_i].rewrites[0][0] == 'gpt-6-astra', _i
-    _LA2[_i] = _replace(_LA2[_i], rewrites=(('gpt-6.2-sol', 'xhigh'),), fallback=('gpt-6.2-sol', 'high'))
-for _i in (6,):
-    assert _LA2[_i].rewrites[0][0] == 'gpt-6.2-astra' and _LA2[_i].patch and _LA2[_i].nudge.startswith(_LA_NUDGE), _i
-    _LA2[_i] = _replace(_LA2[_i], patch=False, nudge=_LA2_FULL + _LA2[_i].nudge[len(_LA_NUDGE):])
-ACTIVE_PLAN = _replace(ACTIVE_PLAN, steps=tuple(_LA2))
+    assert _R25[_i].rewrites[0][0] == 'gpt-6-astra', _i
+    _R25[_i] = _replace(_R25[_i], rewrites=(('gpt-6.2-sol', 'xhigh'),), fallback=('gpt-6.2-sol', 'high'))
+ACTIVE_PLAN = _replace(ACTIVE_PLAN, steps=tuple(_R25))
 
 _SKC = list(ACTIVE_PLAN.steps)
 assert _SKC[0].focus and _SKC[0].focus[0] == 'materials', _SKC[0].focus
@@ -77,10 +69,18 @@ _FS[8] = _replace(_FS[8], nudge=_FS[8].nudge + _RL)
 ACTIVE_PLAN = _replace(ACTIVE_PLAN, steps=tuple(_FS))
 
 
-_S52 = list(ACTIVE_PLAN.steps)
-assert _S52[0].rewrites == (('gpt-6.2-sol', 'xhigh'),) and _S52[0].focus == ('shapekc',), _S52[0]
-_S52[0] = _replace(_S52[0], rewrites=(('gpt-6.2-astra', 'xhigh'),), fallback=('gpt-6.2-sol', 'xhigh'))
-ACTIVE_PLAN = _replace(ACTIVE_PLAN, steps=tuple(_S52))
+_VP = "\n\n" + "The current module is checked work, not a draft. Change a part only when you can name what is wrong with it against the photo. Copy every other part as it is, with its code, numbers, colours and textures unchanged: do not re-estimate, re-tune or re-write it on the way. A part the judge's notes say both versions capture, or name as better in the current module, counts as right unless the same notes or the photo show a fault in it. This limits nothing you fix: any part the photo or the notes show wrong, simplified or missing you may change, rebuild or add as boldly as the fix needs."
+_VPS = list(ACTIVE_PLAN.steps)
+assert _VPS[5].rewrites and not _VPS[5].patch and _VPS[5].rewrites[0][1] == 'max' and _VP not in _VPS[5].nudge
+_VPS[5] = _replace(_VPS[5], nudge=_VPS[5].nudge + _VP)
+ACTIVE_PLAN = _replace(ACTIVE_PLAN, steps=tuple(_VPS))
+
+
+_OF = ' First compare the reference photo and current render for the outer silhouette, overall width-to-height ratio, and the relative size and connection of the main masses. If one of these is visibly wrong, correct the largest such error before changing tassels, text, relief, color, or other small decorations. Preserve parts whose shape already matches the photo.'
+_OFS = list(ACTIVE_PLAN.steps)
+assert _OFS[0].focus == ('shapekc',) and not _OFS[0].patch and _OF not in _OFS[0].nudge
+_OFS[0] = _replace(_OFS[0], nudge=_OF + _OFS[0].nudge)
+ACTIVE_PLAN = _replace(ACTIVE_PLAN, steps=tuple(_OFS))
 
 
 _H026 = (" Give every material that shows a surface pattern, print, grain, weave or label in the photo a colour map that"
@@ -93,31 +93,9 @@ _H036 = (" The judge also looks at the object straight on from slightly below, s
 _ST = list(ACTIVE_PLAN.steps)
 assert _ST[1].focus and _ST[1].focus[0] == 'materials' and _ST[1].nudge == '', _ST[1]
 _ST[1] = _replace(_ST[1], nudge=_H026 + _H027)
-assert _ST[0].focus == ('shapekc',) and _ST[0].rewrites == (('gpt-6.2-astra', 'xhigh'),) and _ST[0].nudge == '', _ST[0]
-_ST[0] = _replace(_ST[0], nudge=_H036)
+assert _ST[0].focus == ('shapekc',) and _ST[0].rewrites == (('gpt-6.2-sol', 'xhigh'),) and _ST[0].nudge == _OF, _ST[0]
+_ST[0] = _replace(_ST[0], nudge=_ST[0].nudge + _H036)
 ACTIVE_PLAN = _replace(ACTIVE_PLAN, steps=tuple(_ST))
 
 
 ACTIVE_PLAN = _replace(ACTIVE_PLAN, draft_review=True)
-_PLAN_62 = _replace(ACTIVE_PLAN, astra63=False, strict_gate_from=4)
-_PLAN_63 = ACTIVE_PLAN
-
-
-_R1H = list(ACTIVE_PLAN.steps)
-assert _R1H[0].rewrites == (('gpt-6.2-astra', 'xhigh'),) and _R1H[0].focus == ('shapekc',), _R1H[0]
-_R1H[0] = _replace(_R1H[0], rewrites=(('gpt-6.2-astra', 'high'),))
-ACTIVE_PLAN = _replace(ACTIVE_PLAN, steps=tuple(_R1H))
-
-
-_E63 = list(ACTIVE_PLAN.steps)
-assert _E63[1].rewrites == (('gpt-6.2-sol', 'xhigh'),) and _E63[1].focus[0] == 'materials' and _E63[1].nudge == _H026 + _H027, _E63[1]
-_E63[1] = _replace(_E63[1], rewrites=(('gpt-6.2-astra', 'high'),), fallback=('gpt-6.2-sol', 'xhigh'))
-ACTIVE_PLAN = _replace(ACTIVE_PLAN, steps=tuple(_E63))
-
-ABOVE_SIDE = 1328
-_PLAN_ABOVE = _PLAN_63
-ACTIVE_PLAN = _PLAN_62
-
-
-def plan_for(image: bytes) -> StagePlan:
-    return _PLAN_ABOVE if Image.open(BytesIO(image)).size == (ABOVE_SIDE, ABOVE_SIDE) else ACTIVE_PLAN

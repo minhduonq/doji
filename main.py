@@ -11,7 +11,7 @@ for _name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "NUM
     os.environ.setdefault(_name, "1")
 
 from miner404.pipeline import run
-from miner404.versions import ACTIVE_PLAN, plan_for
+from miner404.versions import ACTIVE_PLAN
 
 __all__ = ["generate"]
 
@@ -33,7 +33,7 @@ class _Bridge:
 
 async def generate(image: bytes, seed: int, witness: Any) -> str | None:
     bridge = _Bridge(witness, asyncio.get_running_loop())
-    return await asyncio.to_thread(run, image, seed, bridge, bridge, plan_for(image))
+    return await asyncio.to_thread(run, image, seed, bridge, bridge, ACTIVE_PLAN)
 
 
 async def main() -> None:

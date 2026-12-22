@@ -12,7 +12,7 @@ LONG_CONTEXT = PRICING["long_context_above_input_tokens"]
 FULL_LIMIT = 5_000_000
 LOW_BUDGET = CREDIT_LIMIT < FULL_LIMIT
 SAFETY = max(0.03, 90_000 / max(CREDIT_LIMIT, 90_000)) if LOW_BUDGET else 0.06
-HARD_ROOM = 0.015
+HARD_ROOM = 0.01
 TOKENS_PER_IMAGE = 1500
 CHARS_PER_TOKEN = 3.0
 
@@ -24,7 +24,7 @@ def call_credits(model: str, input_tokens: int, output_tokens: int) -> float:
             + output_tokens * weights["long_output_credits_per_token" if long else "output_credits_per_token"])
 
 
-RESERVE_OUTPUT = {("gpt-6-astra", 22000): 18500, ("gpt-6.2-astra", 44000): 24000, ("gpt-6.3-astra", 44000): 30000, ("gpt-6.2-sol", 44000): 30000, ("gpt-6.2-sol", 32768): 24000,
+RESERVE_OUTPUT = {("gpt-6-astra", 22000): 18500, ("gpt-6.2-sol", 44000): 30000, ("gpt-6.2-sol", 32768): 24000,
                   ("gpt-6.2-sol", 8192): 2048}
 
 
@@ -74,11 +74,6 @@ class Budget:
             self._reserved_calls += 1
             self._reserved_credits += estimate
             return True
-
-    def release(self, estimate: float) -> None:
-        with self._lock:
-            self._reserved_calls -= 1
-            self._reserved_credits -= estimate
 
     def settle(self, estimate: float, model: str, usage: object | None, unknown: float | None = None) -> None:
         if usage is not None:

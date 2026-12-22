@@ -121,17 +121,7 @@ code), then exactly one ```javascript fenced code block with the complete improv
 Current module:
 {source}"""
 
-PLAYBOOK = (
-    "\n\nWhat matters most when the model is compared with the photo, as found on renders like these. Use it to choose "
-    "what to fix now:\n"
-    "- Biggest gain: put each key part where the photo has it and at the photo's angle. A part shifted by 3% of the "
-    "object's size or tilted 10 degrees is already a clear loss, so move and turn parts boldly until they line up with "
-    "the photo.\n"
-    "- Next: give a key part its photo size when it is plainly off. 15% is visible, and too big is worse than too small.\n"
-    "- Losses to avoid: a part the photo does not show (worse than leaving one out), deleting a part the photo has, a "
-    "simplified pattern or print, a shifted hue, a washed-out color, a changed lightness, more shine or metal than the "
-    "photo.\n"
-    "- No effect: parts under about 2% of the object's size.")
+PLAYBOOK = "\n\nMatch each key part's position and angle to the photo. Correct its proportions. Preserve visible parts, patterns, color, lightness and finish. Do not invent extra parts. Prioritize visible differences."
 
 REWRITE_FOCUS = {
     "": "",
@@ -444,26 +434,14 @@ def tr_schema() -> dict:
         "type": "object", "additionalProperties": False, "required": ["texts"],
         "properties": {"texts": {"type": "array", "items": item}}}}}
 
-
-TR_KIND = (" Also say what the main object is: \"soft_or_organic\" for plush toys, fabric, clothing, cushions, pillows, soft bags,"
-           " food, plants, flowers, animals and other soft or natural shapes; \"manufactured\" for everything else.")
-
-
-def tr_kind_schema() -> dict:
-    schema = tr_schema()
-    body = schema["format"]["schema"]
-    body["required"] = [*body["required"], "kind"]
-    body["properties"]["kind"] = {"type": "string", "enum": ["manufactured", "soft_or_organic"]}
-    return schema
-
 DRAFT_GUARD = ("Keep the module compact and finish it: never type out long lists of coordinates, outlines or data "
                "(map or coastline outlines, contours, point clouds, glyph paths, pixel tables). Build such patterns "
                "from a few procedural curves, loops, noise or a short table of at most about 30 points.")
 
 REWRITE_FOCUS["materials_m"] = REWRITE_FOCUS["materials"].replace(
     " Keep the geometry as it is.",
-    " Metal, glass and white or very light parts must stay readable against a plain light background: polished metal shows "
-    "distinct light and dark reflection bands, not a flat grey; clear glass stays see-through, with thin darker tinted edges "
+    " Metal, glass and white or very light parts must stay readable against a plain light background: polished metal has "
+    "real metalness and a smooth finish, not a flat grey; clear glass stays see-through, with thin darker tinted edges "
     "and rims where the photo shows them; white parts keep soft shading and a visible edge line where two parts meet. "
     "Keep the geometry as it is.", 1)
 assert REWRITE_FOCUS["materials_m"] != REWRITE_FOCUS["materials"]

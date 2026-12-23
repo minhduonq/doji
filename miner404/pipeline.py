@@ -104,7 +104,7 @@ LATE_STEPS = (16, 15, 14, 13, 12, 11, 10, 9, 8)  # rounds 17-9 (step indexes): t
 MID_STEPS = (7, 6, 5, 4)  # rounds 8-5: to xhigh, then to high, then dropped, each pass latest first
 EARLY_STEPS = (3, 2, 1)  # rounds 4-2: to xhigh, then to high, after every move above
 ASTRA_STEPS = (6, 4, 1)  # rounds 7, 5, 2: from gpt-6-astra to xhigh once rounds 17-9 are at high, before any drop
-LOW_ROUND_COST = {("gpt-6.2-sol", "max"): (14600, 9125), ("gpt-6.2-astra", "high"): (0, 9125)}  # F2: la patch input only  # reasoning and other input tokens of a max round
+LOW_ROUND_COST = {("gpt-6.2-sol", "max"): (14600, 9125), ("gpt-6.2-astra", "high"): (0, 9125), ("gpt-6.3-astra", "high"): (4000, 9125)}  # F2: la patch input only  # reasoning and other input tokens of a max round
 
 # Round-12 astra patch: below the full limit, at round 12 (step index 11, the plan's first patch round), once the
 # plan's own call for that round is admitted, ONE gpt-6.2-astra high SEARCH/REPLACE patch of the same parent goes
@@ -119,7 +119,10 @@ LOW_ROUND_COST = {("gpt-6.2-sol", "max"): (14600, 9125), ("gpt-6.2-astra", "high
 # the plan's own, byte for byte. p12_done is set by the call's p12 flag (advance): the la rounds 7 and 9 also send
 # gpt-6.2-astra patches and must not stop the plan.
 ASTRA62 = "gpt-6.2-astra"
-PE_FROM = 7  # from round 8 on ...
+ASTRA63 = "gpt-6.3-astra"  # the keep-every-part edits of rounds 7 and 9 on scene photos
+LA_CAP63 = 16000  # 6.3 reasoning counts toward the cap
+SCENE_MIN_SIDE = 1200  # scene photos: prompt images at least this wide
+PE_FROM = 7  # scene photos, from round 8 on ...
 PE_CHARS = 40000  # ... a Sol whole rewrite of a module longer than this goes out as a SEARCH/REPLACE patch edit
 LA_CAP = 8000  # la (port_la.py): output cap of a late gpt-6.2-astra SEARCH/REPLACE detail edit
 P12_EFFORT = "high"
@@ -910,7 +913,7 @@ class Pipeline:
 
         text = prompts.MERGE_PICK + "\n\n" + block(base, "BASE") + "".join("\n\n" + block(label, "OTHER") for label in others)
         model, effort = self.plan.merge_call
-        cap = LA_CAP if model == ASTRA62 else self.astra_cap if model == ASTRA else EFFORT_MAX_OUTPUT.get(effort, GENERATE_MAX_OUTPUT)  # la
+        cap = (LA_CAP63 if model == ASTRA63 else LA_CAP) if model in (ASTRA62, ASTRA63) else self.astra_cap if model == ASTRA else EFFORT_MAX_OUTPUT.get(effort, GENERATE_MAX_OUTPUT)  # la
         views: list[dict[str, Any]] = []
         for label, role in ((base, "BASE"), *((label, "OTHER") for label in others)):
             views += [{"type": "input_text", "text": f"{role} MODULE (candidate {label}) FRONT VIEWS:"}, image(by[label].front),
@@ -945,7 +948,7 @@ class Pipeline:
                 if not step.rewrites:
                     continue
                 model, effort = step.rewrites[0]
-                cap = LA_CAP if model == ASTRA62 else self.astra_cap if model == ASTRA else EFFORT_MAX_OUTPUT.get(effort, GENERATE_MAX_OUTPUT)  # la
+                cap = (LA_CAP63 if model == ASTRA63 else LA_CAP) if model in (ASTRA62, ASTRA63) else self.astra_cap if model == ASTRA else EFFORT_MAX_OUTPUT.get(effort, GENERATE_MAX_OUTPUT)  # la
                 if spent + worst_case(model, text, 7, cap) > usable:
                     return False
                 spent += rewrite_cost(step)
@@ -1000,7 +1003,7 @@ class Pipeline:
                 if not step.rewrites:
                     continue
                 model, effort = step.rewrites[0]
-                cap = LA_CAP if model == ASTRA62 else self.astra_cap if model == ASTRA else EFFORT_MAX_OUTPUT.get(effort, GENERATE_MAX_OUTPUT)  # la
+                cap = (LA_CAP63 if model == ASTRA63 else LA_CAP) if model in (ASTRA62, ASTRA63) else self.astra_cap if model == ASTRA else EFFORT_MAX_OUTPUT.get(effort, GENERATE_MAX_OUTPUT)  # la
                 if model == SOL and effort != "max":
                     cap = self.oc_cap("patch" if step.patch else "whole", cap)  # oc: same rule as rewrite_call
                 asks = sum(asks_by_views[step.gate_views])
@@ -1230,7 +1233,7 @@ class Pipeline:
                     start: str = "plain") -> Call:
         target = prompts.TARGET_INVENTORY if start == "inventory" else prompts.TARGET_PROPORTIONS if start == "proportions" else prompts.TARGET
         content = [{"type": "input_text", "text": target}, self.target, *self.closeup, *extra]
-        cap = LA_CAP if model == ASTRA62 else self.astra_cap if model == ASTRA else EFFORT_MAX_OUTPUT.get(effort, GENERATE_MAX_OUTPUT)  # la
+        cap = (LA_CAP63 if model == ASTRA63 else LA_CAP) if model in (ASTRA62, ASTRA63) else self.astra_cap if model == ASTRA else EFFORT_MAX_OUTPUT.get(effort, GENERATE_MAX_OUTPUT)  # la
         return Call(request_id, model, self.instructions, content, effort, cap)
 
     def mtg_focus(self, focus: str) -> str:
@@ -1863,12 +1866,22 @@ class Pipeline:
         kept += [draft for draft in ordered if draft not in kept]
         return kept[:plan.draft_keep]
 
+    def scene_photo(self) -> bool:
+        """A scene photo: a prompt image at least SCENE_MIN_SIDE pixels wide; any failure reading it -> False."""
+        if not hasattr(self, "_scene_photo"):
+            try:
+                with Image.open(io.BytesIO(self.image)) as picture:
+                    self._scene_photo = picture.size[0] >= SCENE_MIN_SIDE
+            except Exception:  # noqa: BLE001
+                self._scene_photo = False
+        return self._scene_photo
+
     def advance(self, pool: ThreadPoolExecutor, survivors: list[Candidate], step: Step, index: int) -> list[Candidate]:
         if self.p12_done:
             self.cut = True  # PATCH12: no round runs after the astra patch of round 12
             return survivors
         if (not step.patch and index >= PE_FROM and step.rewrites and step.rewrites[0][0] == SOL
-                and survivors and len(survivors[0].raw or "") > PE_CHARS):
+                and survivors and len(survivors[0].raw or "") > PE_CHARS and self.scene_photo()):
             step = replace(step, patch=True)  # a large module gets one SEARCH/REPLACE edit instead of a whole rewrite
         select_id = SELECT_ID + 10 * (index + 1)
         calls, names, owners = [], [], []
@@ -2021,6 +2034,9 @@ class Pipeline:
 
 def run(image: bytes, seed: int, calls: ModelCalls, renderer: Renderer, plan: StagePlan) -> str | None:
     pipeline = Pipeline(image, seed, calls, renderer)
+    if not pipeline.scene_photo():  # other photos: the plan with the rounds 7 and 9 edits on gpt-6.2-astra
+        from . import versions
+        plan = getattr(versions, "ACTIVE_PLAN_BASE", plan)
     try:
         source = pipeline.run_stages(plan)
     except (APIConnectionError, CallFailed, WitnessError, ExchangePending, RenderUnavailable, *_TD_TRANSPORT):  # td

@@ -33,8 +33,7 @@ except ImportError:
     _TD_TRANSPORT = (ConnectionError, TimeoutError)
 TD_WAITS = (5, 10, 20)
 
-from . import angle, geocost, measure_own, patch, photo, prompts, texcost
-from .tiltpick import add_mid_tilt
+from . import lean, pitch_view, geometry, angle, geocost, measure_own, patch, photo, prompts, texcost
 from .codefix import fix_module
 from .powfix import fix_unary_pow
 from .budget import (CALL_LIMIT, CREDIT_LIMIT, LOW_BUDGET, PRICING, RESERVE_OUTPUT, SAFETY, Budget, call_credits,
@@ -137,12 +136,17 @@ P12_ROOM = 5000
 P12_CHARS_PER_TOKEN = 2.5
 P12_TOKENS_PER_IMAGE = 1500
 
+LEAN_ID = 9962
+LEAN_MAX_OUTPUT = 4096
+LEAN_MIN_OUTPUT = LEAN_MAX_OUTPUT // 2
+LEAN_HELD_IMAGES = 1 + len(lean.ANGLES)
 LEVEL_VIEW = RenderOptions(thetas=(0,), phis=(0,), img_size=384, gap=0, bg_color="ffffff", lighting="neutral")
 
-MID_TILT_VIEW = RenderOptions(thetas=(0, 0, 0, 0, 0), phis=(0, -10, -20, -30, -40), img_size=256, gap=0, bg_color="ffffff",
-                              lighting="neutral")
 FRONT_JUDGE = RenderOptions(thetas=(30, 330, 0, 0), phis=(0, 0, 15, -30), img_size=1024, gap=0, bg_color="ffffff",
                             lighting="neutral")
+LEAN_VIEW = replace(FRONT_JUDGE, img_size=512)
+LEAN_SIZE_VIEW = RenderOptions(thetas=(0, 90), phis=(0, 0), img_size=256, cam_radius=80.0, cam_fov_deg=0.93, gap=0, bg_color="ffffff",
+                               lighting="neutral")
 GRID_VIEW = RenderOptions(lighting="neutral")
 
 WRAPPER = """
@@ -935,7 +939,7 @@ class Pipeline:
         weights = PRICING["models"][LATE]
         text = len(self.instructions) + len(module.raw) + len(prompts.REWRITE_PATCH) + 3000
         left = (CREDIT_LIMIT * (1 - SAFETY) - self.end_reserve - self.budget.credits
-                - 2 * worst_case(SOL, 900, 3, LATE_ASK)
+                - self.lean_held() - 2 * worst_case(SOL, 900, 3, LATE_ASK)
                 - (text / CHARS_PER_TOKEN + 8 * TOKENS_PER_IMAGE) * weights["input_credits_per_token"])
         need = min(LATE_NEED, int(len(module.raw) / MODULE_CHARS_PER_TOKEN) + LATE_THINKING)
         return min(ASTRA_MAX_OUTPUT, int(left // weights["output_credits_per_token"])), need
@@ -1023,7 +1027,7 @@ class Pipeline:
         size = chars / MODULE_CHARS_PER_TOKEN
         ratio = min(1.0, max(PATCH_FLOOR, sum(self.patch_ratios) / len(self.patch_ratios))) if self.patch_ratios else PATCH_PRIOR
         usable = CREDIT_LIMIT * (1 - SAFETY) - self.end_reserve
-        ceiling = CREDIT_LIMIT * (1 - SAFETY)
+        ceiling = CREDIT_LIMIT * (1 - SAFETY) - self.lean_held()
         text = int(len(self.instructions) + chars + len(prompts.REWRITE_PATCH) + 400)
         asks_by_views = {views: self.gate_reserve(views) for views in {step.gate_views for step in rest}}
 
@@ -1137,7 +1141,7 @@ class Pipeline:
 
 
         if LOW_BUDGET and not p12 and not (self.budget.allows([self.worst(call) for call in calls])
-                                           and self.budget.allows([self.worst(call, call.max_output_tokens) for call in calls])):
+                                           and self.budget.allows([self.lean_held(), *(self.worst(call, call.max_output_tokens) for call in calls)])):
             self.gate_notes = ""
             self.cut = True
             return False
@@ -1154,6 +1158,12 @@ class Pipeline:
         kept = bool(gaps) and sum(gaps) / len(gaps) >= -JUDGE_DRAW
         self.gate_notes = gate_notes(notes, kept)
         return kept
+
+    @staticmethod
+    def lean_held() -> float:
+        """Credits of the LP call at its lower output cap."""
+        chars = len(lean.SYSTEM) + len(lean.USER + "\nPhoto:") + len(lean.ANGLES) * len("Sheet A:")
+        return exact_case(SOL, chars, LEAN_HELD_IMAGES, LEAN_MIN_OUTPUT)
 
     def worst(self, call: Call, output: int = 0) -> float:
 
@@ -1173,7 +1183,7 @@ class Pipeline:
     def fits_hard(self, call: Call, full: tuple[float, ...] = ()) -> bool:
 
 
-        return not LOW_BUDGET or self.budget.allows([*full, self.worst(call, call.max_output_tokens)])
+        return not LOW_BUDGET or self.budget.allows([self.lean_held(), *full, self.worst(call, call.max_output_tokens)])
 
     def under_limit(self, calls: Sequence[Call]) -> tuple[bool, ...]:
 
@@ -1184,7 +1194,7 @@ class Pipeline:
         sendable = []
         for call in calls:
             cost = self.worst(call, call.max_output_tokens)
-            sendable.append(self.budget.allows([*full, cost]))
+            sendable.append(self.budget.allows([*full, cost, *(() if call.request_id == LEAN_ID else (self.lean_held(),))]))
             if sendable[-1]:
                 full.append(cost)
         return tuple(sendable)
@@ -1636,7 +1646,7 @@ class Pipeline:
             if not self.budget.allows([*(estimate(call) for call in calls), *asks], keep_calls=TAIL_KEEP_CALLS,
                                       keep_credits=self.end_reserve):
                 break
-            if LOW_BUDGET and not self.budget.allows([*(self.worst(call, call.max_output_tokens) for call in calls), *asks]):
+            if LOW_BUDGET and not self.budget.allows([self.lean_held(), *(self.worst(call, call.max_output_tokens) for call in calls), *asks]):
                 break
             children = self.modules(pool, calls, [f"r{index}.{position}.0" for position in range(len(survivors))],
                                     bases if step.patch else None, hold=asks)
@@ -1666,7 +1676,7 @@ class Pipeline:
 
 
                 call.reserve_output, call.hard = call.max_output_tokens, True
-                if not self.budget.allows([self.worst(call)], keep_calls=2):
+                if not self.budget.allows([self.lean_held(), self.worst(call)], keep_calls=2):
                     break
             else:
                 text_chars = len(call.instructions) + sum(len(c.get("text", "")) for c in call.content)
@@ -1751,7 +1761,7 @@ class Pipeline:
         call.max_output_tokens = TAIL_MAX_OUTPUT
         if LOW_BUDGET:
             call.reserve_output, call.hard = call.max_output_tokens, True
-            if not self.budget.allows([self.worst(call)]):
+            if not self.budget.allows([self.lean_held(), self.worst(call)]):
                 return None
         elif not self.budget.allows([self.worst(call)]):
             return None
@@ -2078,6 +2088,97 @@ class Pipeline:
         return min(enumerate(candidates), key=key)[1]
 
 
+def fit_lean_call(pipeline: Pipeline, ask: Call) -> bool:
+
+    def fits(cap: int) -> bool:
+        return pipeline.budget.allows([pipeline.worst(ask, cap)])
+
+    high = ask.max_output_tokens
+    if fits(high):
+        return True
+    low = LEAN_MIN_OUTPUT
+    if low >= high or not fits(low):
+        return False
+    while high - low > 1:
+        mid = (low + high) // 2
+        if fits(mid):
+            low = mid
+        else:
+            high = mid
+    ask.max_output_tokens = low
+    return True
+
+
+def lean_pick(pipeline: Pipeline, source: str | None, image: bytes) -> str | None:
+
+
+    renderer = pipeline.renderer
+    try:
+        level = lean.at_angle(source, 0) if source else None
+        if level is None or renderer.over(0) or not pipeline.budget.allows([], keep_calls=1):
+            return source
+        options = lean.angles(renderer.render(level, LEAN_SIZE_VIEW))
+        if not options:
+            return source
+        if options == (0, 15):
+            mild = lean.at_angle(source, 15)
+            if not mild or renderer.over(3):
+                return source
+            with renderer.reserving(1):
+                zero = renderer.render(level, LEAN_VIEW)
+                lean.check_sheet(zero, LEAN_VIEW.img_size)
+                current = renderer.render(source, LEAN_VIEW)
+                lean.check_sheet(current, LEAN_VIEW.img_size)
+                if not geometry.matches(zero, current):
+                    return source
+                proposed = renderer.render(mild, LEAN_VIEW)
+                lean.check_sheet(proposed, LEAN_VIEW.img_size)
+                if not geometry.prefer_mild(image, zero, proposed):
+                    return source
+            lean.check_sheet(renderer.render(mild, FRONT_JUDGE), FRONT_JUDGE.img_size)
+            return mild
+        if not pipeline.budget.allows([pipeline.lean_held()]):
+            return source
+        options = lean.order(source, options)
+        modules = {a: lean.at_angle(source, a) for a in options}
+        if any(not module for module in modules.values()) or renderer.over(len(options)):
+            return source
+        with renderer.reserving(1):
+            sheets = []
+            for a in options:
+                sheet = renderer.render(modules[a], LEAN_VIEW)
+                lean.check_sheet(sheet, LEAN_VIEW.img_size)
+                sheets.append(sheet)
+        top = max(options)
+        ask = Call(LEAN_ID, SOL, lean.SYSTEM, lean.content(image, sheets), "high", LEAN_MAX_OUTPUT, text=lean.schema(len(options)), hard=False)
+        if not fit_lean_call(pipeline, ask):
+            return source
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="miner404") as pool:
+            reply = pipeline.run_stage(pool, [ask])[0]
+        if reply is None or reply.status != "completed":
+            return source
+        picked = modules[pitch_view.choose(lean, reply.output_text, options, top)]
+        selected = next(a for a, module in modules.items() if module is picked)
+        if not renderer.over(1) and geometry.check_increase(image, options, sheets, selected):
+            with renderer.reserving(1):
+                prior = renderer.render(source, LEAN_VIEW)
+                lean.check_sheet(prior, LEAN_VIEW.img_size)
+            matches = [a for a, b in zip(options, sheets, strict=True)
+                       if geometry.matches(prior, b)]
+            if matches == [15]:
+                return source
+        ordinary = lean.choose(reply.output_text, options, top)
+        if ordinary == 15 and selected == 22 and geometry.prefer_plain(
+                image, sheets[options.index(ordinary)], sheets[options.index(selected)]):
+            picked = modules[ordinary]
+        lean.check_sheet(renderer.render(picked, FRONT_JUDGE), FRONT_JUDGE.img_size)
+        return picked
+    except (APIConnectionError, CallFailed, WitnessError, ExchangePending, RenderUnavailable, *_TD_TRANSPORT):
+        raise
+    except Exception:
+        return source
+
+
 def run(image: bytes, seed: int, calls: ModelCalls, renderer: Renderer, plan: StagePlan) -> str | None:
     pipeline = Pipeline(image, seed, calls, renderer)
     try:
@@ -2089,8 +2190,7 @@ def run(image: bytes, seed: int, calls: ModelCalls, renderer: Renderer, plan: St
         if shipped and not stretches_whole_object(shipped) and not stretches_by_edits(shipped):
             return shipped
         return fallback_module(image)
-    return add_mid_tilt(source, image, lambda untilted: pipeline.renderer.render(untilted, MID_TILT_VIEW),
-                        (APIConnectionError, CallFailed, WitnessError, ExchangePending, RenderUnavailable, *_TD_TRANSPORT))
+    return lean_pick(pipeline, source, image)
 
 MODULE_GROWTH = 1.15
 

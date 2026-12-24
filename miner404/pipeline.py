@@ -104,7 +104,6 @@ LATE_STEPS = (16, 15, 14, 13, 12, 11, 10, 9, 8)
 MID_STEPS = (7, 6, 5, 4)
 EARLY_STEPS = (3, 2, 1)
 ASTRA_STEPS = (6, 4, 1)
-LOW_ROUND_COST = {("gpt-6.2-sol", "max"): (14600, 9125), ("gpt-6.2-astra", "high"): (0, 9125)}
 
 
 
@@ -832,6 +831,8 @@ class Pipeline:
             pass
         self.instructions = self.instructions + prompts.FAC_DOC
         self.astra_cap = ASTRA_MAX_OUTPUT
+        self.gate_estimate = None
+        self.rewrite_usage = {}
         self.patch_ratios: list[float] = []
         self.end_reserve = 0.0
         self.oc_prev: dict[str, int] = {}
@@ -931,7 +932,10 @@ class Pipeline:
 
         def rewrite_cost(step: Step) -> float:
             model, effort = step.rewrites[0]
-            reasoning, other = ROUND_COST.get((model, effort), ROUND_COST[(SOL, "xhigh")])
+            from .budget import CHARS_PER_TOKEN, TOKENS_PER_IMAGE
+            cap = self.astra_cap if model == ASTRA else EFFORT_MAX_OUTPUT.get(effort, GENERATE_MAX_OUTPUT)
+            reasoning = self.rewrite_usage.get((model, effort), cap // 4)
+            other = (text - chars) / CHARS_PER_TOKEN + 7 * TOKENS_PER_IMAGE
             weights = PRICING["models"][model]
             return (weights["input_credits_per_token"] * (other + size)
                     + weights["output_credits_per_token"] * (reasoning + size * (ratio if step.patch else 1.0)))
@@ -949,7 +953,7 @@ class Pipeline:
                 spent += rewrite_cost(step)
                 if spent + 2 * judge > usable:
                     return False
-                spent += 2 * SELECT_CALL_CREDITS
+                spent += 2 * (self.gate_estimate or judge)
             return True
 
         xhigh = [i for i in range(len(rest) - 1, -1, -1) if rest[i].rewrites and rest[i].rewrites[0] == (SOL, "xhigh")]
@@ -982,12 +986,14 @@ class Pipeline:
         usable = CREDIT_LIMIT * (1 - SAFETY) - self.end_reserve
         ceiling = CREDIT_LIMIT * (1 - HARD_ROOM)
         text = int(len(self.instructions) + chars + len(prompts.REWRITE_PATCH) + 400)
-        costs = {**ROUND_COST, **LOW_ROUND_COST}
         asks_by_views = {views: self.gate_reserve(views) for views in {step.gate_views for step in rest}}
 
         def rewrite_cost(step: Step) -> float:
             model, effort = step.rewrites[0]
-            reasoning, other = costs.get((model, effort), costs[(SOL, "xhigh")])
+            from .budget import CHARS_PER_TOKEN, TOKENS_PER_IMAGE
+            cap = self.astra_cap if model == ASTRA else EFFORT_MAX_OUTPUT.get(effort, GENERATE_MAX_OUTPUT)
+            reasoning = self.rewrite_usage.get((model, effort), cap // 4)
+            other = (text - chars) / CHARS_PER_TOKEN + 7 * TOKENS_PER_IMAGE
             weights = PRICING["models"][model]
             return (weights["input_credits_per_token"] * (other + size)
                     + weights["output_credits_per_token"] * (reasoning + size * (ratio if step.patch else 1.0)))
@@ -1008,7 +1014,7 @@ class Pipeline:
                 spent += rewrite_cost(step)
                 if spent + asks > usable:
                     return False
-                spent += step.gate_views * SELECT_CALL_CREDITS
+                spent += step.gate_views * self.gate_estimate if self.gate_estimate else asks
             return True
 
         at = lambda steps: [k - index for k in steps if index <= k < index + len(rest)]
@@ -1158,7 +1164,22 @@ class Pipeline:
             reserve = self.budget.reserve_hard if call.hard else self.budget.reserve
             admitted.append(call if sendable and reserve(call.estimate) else None)
         futures = [pool.submit(self._dispatch, call) if call is not None else None for call in admitted]
-        return [future.result() if future is not None else None for future in futures]
+        replies = [future.result() if future is not None else None for future in futures]
+        for call, reply in zip(admitted, replies, strict=True):
+            if call is None or reply is None:
+                continue
+            usage = reply.usage
+            inp = getattr(usage, "input_tokens", 0)
+            out = getattr(usage, "output_tokens", 0)
+            if not inp or not out:
+                continue
+            if call.instructions == prompts.JUDGE_SYSTEM:
+                self.gate_estimate = call_credits(call.model, inp, out)
+            elif hasattr(call, "oc_kind"):
+                reasoning = getattr(getattr(usage, "output_tokens_details", None), "reasoning_tokens", None)
+                if reasoning is not None:
+                    self.rewrite_usage[call.model, call.effort] = reasoning
+        return replies
 
     def oc_cap(self, kind: str, cap: int) -> int:
 
@@ -2028,13 +2049,10 @@ def run(image: bytes, seed: int, calls: ModelCalls, renderer: Renderer, plan: St
     return add_mid_tilt(source, image, lambda untilted: pipeline.renderer.render(untilted, MID_TILT_VIEW),
                         (APIConnectionError, CallFailed, WitnessError, ExchangePending, RenderUnavailable, *_TD_TRANSPORT))
 
-
-ROUND_COST = {("gpt-6-astra", "high"): (494, 10313), ("gpt-6.2-sol", "xhigh"): (10712, 9125), ("gpt-6.2-sol", "high"): (748, 9575)}
-SELECT_CALL_CREDITS = 15731
 MODULE_GROWTH = 1.15
 
 
-MODULE_CHARS_PER_TOKEN = 2.85
+from .budget import CHARS_PER_TOKEN as MODULE_CHARS_PER_TOKEN
 PATCH_FLOOR = 0.4
 PATCH_PRIOR = 0.6
 

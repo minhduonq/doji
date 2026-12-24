@@ -81,7 +81,6 @@ GENERATE_CHAIN = "\n\n".join([
     _GUIDANCE_CHAIN,
 ])
 
-# System text for a photo that shows a long thin object slanting across it (chosen by photo.slanted_long_object, no calls).
 _SLANT_ANCHOR = "- Scale only uniformly:"
 _SLANT = ("- A long thin object that itself runs diagonally across the photo (a utensil, tool, rod, tube or handheld device)\n"
           "  keeps the slant the photo shows. Build it along X as above, then turn the whole object about the Z axis by the\n"
@@ -203,14 +202,11 @@ Module:
 
 
 def speed_repair(loops: list[tuple[str | None, int]], source: str) -> str:
-    """The speed repair's request text: the heaviest pixel loops (function name, pixels per run of generate()) and the
-    module."""
     lines = [f"- the loop in {name or 'the main function'}: about {pixels:,} pixel passes" for name, pixels in loops]
     return SPEED_REPAIR.format(loops="\n".join(lines) if lines else "- (see the texture functions)", source=source)
 
 
 def vertex_repair(count: int, limit: int, goal: int, source: str) -> str:
-    """The vertex repair's request text: the counted vertices, the cap, the count to reach and the share to cut."""
     return VERTEX_REPAIR.format(count=count, limit=limit, goal=goal, cut=(100 * (count - goal) + count - 1) // count,
                                 source=source)
 
@@ -436,12 +432,10 @@ def tr_schema() -> dict:
         "type": "object", "additionalProperties": False, "required": ["texts"],
         "properties": {"texts": {"type": "array", "items": item}}}}}
 
-# port_dg: sent only with a re-sent draft after every draft failed (globe stem 12-12)
 DRAFT_GUARD = ("Keep the module compact and finish it: never type out long lists of coordinates, outlines or data "
                "(map or coastline outlines, contours, point clouds, glyph paths, pixel tables). Build such patterns "
                "from a few procedural curves, loops, noise or a short table of at most about 30 points.")
 
-# mtg (port_mtg.py): the materials focus with the metal/glass/white sentence, used only when the photo's outline mask fails
 REWRITE_FOCUS["materials_m"] = REWRITE_FOCUS["materials"].replace(
     " Keep the geometry as it is.",
     " Metal, glass and white or very light parts must stay readable against a plain light background: polished metal shows "
@@ -450,11 +444,8 @@ REWRITE_FOCUS["materials_m"] = REWRITE_FOCUS["materials"].replace(
     "Keep the geometry as it is.", 1)
 assert REWRITE_FOCUS["materials_m"] != REWRITE_FOCUS["materials"]
 
-# skc (port_skc.py, user order 12-13): round-1 focus that fixes the shape and keeps/fixes colours
 REWRITE_FOCUS["shapekc"] = "\n\nIn this rewrite, spend most of your effort on items 1 and 2: pose, silhouette and proportions, and add any major part that is missing. At the same time keep every part's color and material matching the target: keep colors that already match exactly, and correct any color, metal or transparency that plainly differs from the target."
 
-# factory.js (factory404) is prepended to every module the model writes (pipeline.Pipeline.wrap); this is its API,
-# appended to the module-writing instructions.
 FAC_DOC = """
 
 ## Factory library (already in the module: do not define or copy it)

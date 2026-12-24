@@ -84,7 +84,7 @@
       "output_credits_per_token": 40,
       "long_input_credits_per_token": 16,
       "long_output_credits_per_token": 60,
-      "source": "404-gen-subnet branch codex/round-prompt-mix 863fb76 (12-18)"
+      "source": "https://developers.openai.com/api/docs/models/gpt-6.3-astra"
     }
   }
 }

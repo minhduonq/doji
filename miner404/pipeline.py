@@ -104,7 +104,7 @@ LATE_STEPS = (16, 15, 14, 13, 12, 11, 10, 9, 8)
 MID_STEPS = (7, 6, 5, 4)
 EARLY_STEPS = (3, 2, 1)
 ASTRA_STEPS = (6, 4, 1)
-LOW_ROUND_COST = {("gpt-6.2-sol", "max"): (14600, 9125), ("gpt-6.2-astra", "high"): (0, 9125), ("gpt-6.3-astra", "high"): (4000, 9125)}
+LOW_ROUND_COST = {("gpt-6.2-sol", "max"): (14600, 9125), ("gpt-6.2-astra", "high"): (0, 9125)}
 
 
 
@@ -119,11 +119,6 @@ LOW_ROUND_COST = {("gpt-6.2-sol", "max"): (14600, 9125), ("gpt-6.2-astra", "high
 
 
 ASTRA62 = "gpt-6.2-astra"
-ASTRA63 = "gpt-6.3-astra"
-LA_CAP63 = 16000
-SCENE_MIN_SIDE = 1200
-PE_FROM = 7
-PE_CHARS = 40000
 LA_CAP = 8000
 P12_EFFORT = "high"
 P12_STEP = -1
@@ -913,7 +908,7 @@ class Pipeline:
 
         text = prompts.MERGE_PICK + "\n\n" + block(base, "BASE") + "".join("\n\n" + block(label, "OTHER") for label in others)
         model, effort = self.plan.merge_call
-        cap = (LA_CAP63 if model == ASTRA63 else LA_CAP) if model in (ASTRA62, ASTRA63) else self.astra_cap if model == ASTRA else EFFORT_MAX_OUTPUT.get(effort, GENERATE_MAX_OUTPUT)
+        cap = LA_CAP if model == ASTRA62 else self.astra_cap if model == ASTRA else EFFORT_MAX_OUTPUT.get(effort, GENERATE_MAX_OUTPUT)
         views: list[dict[str, Any]] = []
         for label, role in ((base, "BASE"), *((label, "OTHER") for label in others)):
             views += [{"type": "input_text", "text": f"{role} MODULE (candidate {label}) FRONT VIEWS:"}, image(by[label].front),
@@ -948,7 +943,7 @@ class Pipeline:
                 if not step.rewrites:
                     continue
                 model, effort = step.rewrites[0]
-                cap = (LA_CAP63 if model == ASTRA63 else LA_CAP) if model in (ASTRA62, ASTRA63) else self.astra_cap if model == ASTRA else EFFORT_MAX_OUTPUT.get(effort, GENERATE_MAX_OUTPUT)
+                cap = LA_CAP if model == ASTRA62 else self.astra_cap if model == ASTRA else EFFORT_MAX_OUTPUT.get(effort, GENERATE_MAX_OUTPUT)
                 if spent + worst_case(model, text, 7, cap) > usable:
                     return False
                 spent += rewrite_cost(step)
@@ -1003,7 +998,7 @@ class Pipeline:
                 if not step.rewrites:
                     continue
                 model, effort = step.rewrites[0]
-                cap = (LA_CAP63 if model == ASTRA63 else LA_CAP) if model in (ASTRA62, ASTRA63) else self.astra_cap if model == ASTRA else EFFORT_MAX_OUTPUT.get(effort, GENERATE_MAX_OUTPUT)
+                cap = LA_CAP if model == ASTRA62 else self.astra_cap if model == ASTRA else EFFORT_MAX_OUTPUT.get(effort, GENERATE_MAX_OUTPUT)
                 if model == SOL and effort != "max":
                     cap = self.oc_cap("patch" if step.patch else "whole", cap)
                 asks = sum(asks_by_views[step.gate_views])
@@ -1233,7 +1228,7 @@ class Pipeline:
                     start: str = "plain") -> Call:
         target = prompts.TARGET_INVENTORY if start == "inventory" else prompts.TARGET_PROPORTIONS if start == "proportions" else prompts.TARGET
         content = [{"type": "input_text", "text": target}, self.target, *self.closeup, *extra]
-        cap = (LA_CAP63 if model == ASTRA63 else LA_CAP) if model in (ASTRA62, ASTRA63) else self.astra_cap if model == ASTRA else EFFORT_MAX_OUTPUT.get(effort, GENERATE_MAX_OUTPUT)
+        cap = LA_CAP if model == ASTRA62 else self.astra_cap if model == ASTRA else EFFORT_MAX_OUTPUT.get(effort, GENERATE_MAX_OUTPUT)
         return Call(request_id, model, self.instructions, content, effort, cap)
 
     def mtg_focus(self, focus: str) -> str:
@@ -1866,23 +1861,10 @@ class Pipeline:
         kept += [draft for draft in ordered if draft not in kept]
         return kept[:plan.draft_keep]
 
-    def scene_photo(self) -> bool:
-
-        if not hasattr(self, "_scene_photo"):
-            try:
-                with Image.open(io.BytesIO(self.image)) as picture:
-                    self._scene_photo = picture.size[0] >= SCENE_MIN_SIDE
-            except Exception:
-                self._scene_photo = False
-        return self._scene_photo
-
     def advance(self, pool: ThreadPoolExecutor, survivors: list[Candidate], step: Step, index: int) -> list[Candidate]:
         if self.p12_done:
             self.cut = True
             return survivors
-        if (not step.patch and index >= PE_FROM and step.rewrites and step.rewrites[0][0] == SOL
-                and survivors and len(survivors[0].raw or "") > PE_CHARS and self.scene_photo()):
-            step = replace(step, patch=True)
         select_id = SELECT_ID + 10 * (index + 1)
         calls, names, owners = [], [], []
         made: list[tuple[Candidate, str, str]] = []
@@ -2034,9 +2016,6 @@ class Pipeline:
 
 def run(image: bytes, seed: int, calls: ModelCalls, renderer: Renderer, plan: StagePlan) -> str | None:
     pipeline = Pipeline(image, seed, calls, renderer)
-    if not pipeline.scene_photo():
-        from . import versions
-        plan = getattr(versions, "ACTIVE_PLAN_BASE", plan)
     try:
         source = pipeline.run_stages(plan)
     except (APIConnectionError, CallFailed, WitnessError, ExchangePending, RenderUnavailable, *_TD_TRANSPORT):

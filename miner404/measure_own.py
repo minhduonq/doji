@@ -1,7 +1,7 @@
-#!/usr/bin/env python3
-"""Our own photo-vs-render measures (written from the idea only, no rival code). numpy + PIL only.
-photo_mask: bilinear background plane fitted to the image border, soft shadow removal, closing, hole fill, largest pieces;
-refuses (None) when the mask changes much with the threshold. render_mask: non-white pixels of a white-background render."""
+
+
+
+
 import io
 import numpy as np
 from PIL import Image, ImageFilter
@@ -36,7 +36,7 @@ def _fill(m):
     return ~seen[1:-1, 1:-1]
 
 def _pieces(m):
-    """keep connected pieces of at least 4% of the largest"""
+
     try:
         from scipy import ndimage as ni
         lab, n = ni.label(m)
@@ -82,7 +82,7 @@ def render_mask(rgb):
     return (255 - rgb).max(-1) > 8
 
 def profile(m):
-    """width of the object per horizontal band and height per vertical band, fractions of its own box."""
+
     ys, xs = np.nonzero(m); c = m[ys.min():ys.max() + 1, xs.min():xs.max() + 1]; h, w = c.shape
     wid = [float(c[int(i * h / BANDS):max(int(i * h / BANDS) + 1, int((i + 1) * h / BANDS))].any(0).sum() / w) for i in range(BANDS)]
     hei = [float(c[:, int(i * w / BANDS):max(int(i * w / BANDS) + 1, int((i + 1) * w / BANDS))].any(1).sum() / h) for i in range(BANDS)]

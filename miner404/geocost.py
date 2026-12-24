@@ -1,20 +1,20 @@
-"""Static estimate of the geometry work a generated module repeats (the module is never executed): open-ended rebuild loops.
 
-The validator gives a module 5 s for module evaluation, generate() and its own pass over the scene. texcost.py estimates the
-per-pixel texture loops. This file adds the geometry side, from the module text only. It does not count vertices, draw
-calls, geometry-constructor sizes or typed-array sizes: the time of slow geometry goes into JavaScript loops whose trip
-counts depend on the data. Geometry gets slow when a module rebuilds it over and over: an OPEN-ENDED REBUILD LOOP,
-i.e.
-* a loop with no condition and no update (`for (;;)`, `for (init; ;)`) or a constant-true one (`while (true)`,
-  `do ... while (true)`, also `1`); a counted loop with an exit test (`for (let row = 0; ; row++)`) is not one,
-* whose body, following calls into the module's own functions (CALL_DEPTH deep), runs a loop that pushes into an array
-  (`.push(` / `.unshift(`, or a forEach / map / filter / reduce / flatMap callback that pushes): data of a size that is
-  only known when it runs, rebuilt on every pass,
-as a vertex-budget search that re-triangulates or re-subdivides a surface until it fits (`for (;;) { plan(); if (count <=
-budget) break; spacing *= ... }`). Its passes depend on the data, so they cannot be counted from the text: the estimate is
-SEARCH_PASSES x SEARCH_PASS_MS, a fixed pass count times a fixed time per pass, set so that a module with such a loop
-is over LIMIT_MS. The result is a pure, deterministic function of the text (fixed depth budgets, no clock), so a replay
-makes the same decisions."""
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 from __future__ import annotations
 
 import threading
@@ -22,23 +22,23 @@ from dataclasses import dataclass
 
 from . import texcost
 
-LIMIT_MS = texcost.LIMIT_MS  # the same limit as the texture estimate (estimates at or above it are too slow to ship)
-SEARCH_PASSES = 10  # passes assumed for an open-ended rebuild loop
-SEARCH_PASS_MS = 420.0  # validator ms assumed for one pass
-CALL_DEPTH = 12  # nested calls into the module's own functions followed from a loop body
+LIMIT_MS = texcost.LIMIT_MS
+SEARCH_PASSES = 10
+SEARCH_PASS_MS = 420.0
+CALL_DEPTH = 12
 CALLBACKS = ("forEach", "map", "filter", "reduce", "flatMap", "some", "every", "find", "findIndex")
 PUSHES = ("push", "unshift")
 
 
 @dataclass(frozen=True)
 class Cost:
-    """The estimate (ms) and the open-ended rebuild loops behind it: (function name, 1-based line of the loop)."""
+
     ms: float
     loops: tuple[tuple[str | None, int], ...]
 
 
 class _Shape(texcost.Walker):
-    """texcost's tokens, bracket pairs and function table (no walk): the loops of the text and what their bodies call."""
+
 
     def __init__(self, src: str) -> None:
         super().__init__(src)
@@ -46,7 +46,7 @@ class _Shape(texcost.Walker):
         self.memo: dict[int, bool] = {}
 
     def loop_stmts(self, a: int, b: int):
-        """(token of the keyword, body start, body end, open-ended) of every loop statement in tokens a..b."""
+
         toks = self.toks
         for k in range(a, b):
             t, v, _ = toks[k]
@@ -65,10 +65,10 @@ class _Shape(texcost.Walker):
                 continue
             he = self.pairs[k + 1]
             if v == "while" and self.is_p(k - 1, "}") and self.is_id(self.pairs.get(k - 1, 0) - 1, "do"):
-                continue  # the tail of a do ... while
+                continue
             ra, rb, _ = self.body_range(he + 1)
-            if v == "for":  # no condition and no update: for (;;) and for (init; ;) (a counted loop with an exit test,
-                # for (let row = 0; ; row++), adds new rows on each pass instead of rebuilding them)
+            if v == "for":
+
                 parts = self.split_semis(k + 2, he)
                 open_ended = len(parts) == 3 and parts[1][0] == parts[1][1] and parts[2][0] == parts[2][1]
             else:
@@ -90,8 +90,8 @@ class _Shape(texcost.Walker):
         return best
 
     def builds(self, a: int, b: int, depth: int) -> bool:
-        """Whether tokens a..b run a loop that pushes into an array (directly, in a pushing callback of an array method, or
-        in a module function they call, CALL_DEPTH deep)."""
+
+
         if depth > CALL_DEPTH:
             return False
         toks = self.toks
@@ -113,7 +113,7 @@ class _Shape(texcost.Walker):
             if callee is None or callee.expr:
                 continue
             if callee.fid not in self.memo:
-                self.memo[callee.fid] = False  # recursion guard; the result below replaces it
+                self.memo[callee.fid] = False
                 self.memo[callee.fid] = self.builds(callee.body[0], callee.body[1], depth + 1)
             if self.memo[callee.fid]:
                 return True
@@ -134,14 +134,14 @@ def analyse(source: str) -> Cost:
 
 
 def geometry_work(source: str) -> Cost | None:
-    """The estimate for a module text, computed in a thread of its own (as texcost.texture_work); None when the text cannot
-    be analysed (then no decision is taken on it)."""
+
+
     out: list[Cost | None] = []
 
     def job() -> None:
         try:
             out.append(analyse(source))
-        except Exception:  # noqa: BLE001  a text the walker cannot read gives no estimate
+        except Exception:
             out.append(None)
 
     thread = threading.Thread(target=job, name="geocost")

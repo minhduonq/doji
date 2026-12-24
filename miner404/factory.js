@@ -18,7 +18,6 @@ function factory404(THREE) {
   }
   F.hash = h2; F.noise = vnoise; F.fbm = fbm; F.clamp = clamp;
 
-  // Height field 0..1 per texel for each surface kind (u, v in 0..1, tiles seamlessly where it matters).
   const KINDS = {
     plain: (u, v, s) => 0.5 + 0.12 * (fbm(u * 8, v * 8, s, 3) - 0.5),
     noise: (u, v, s, q) => fbm(u * 6 * q, v * 6 * q, s, 5),
@@ -45,15 +44,12 @@ function factory404(THREE) {
     fur: (u, v, s, q) => 0.5 + 0.35 * (fbm(u * 120 * q, v * 12 * q, s, 3) - 0.5),
   };
   const texCache = new Map(), bumpCache = new Map();
-  // F.tex(kind, {color, color2, size, repeat, scale, seed, contrast}) -> {map, bump}. color2 = the dark/recessed shade.
   F.tex = function (kind, o) {
     o = o || {};
     const key = JSON.stringify([kind, o]);
     if (texCache.has(key)) return texCache.get(key);
     const n = o.size || 256, q = o.scale || 1, s = o.seed || 1, k = o.contrast == null ? 1 : o.contrast;
     const fn = KINDS[kind] || KINDS.plain;
-    // The texture's mean equals the requested color: variation is centered on it (+-12% by default, contrast scales it).
-    // With color2 the pattern runs between color (raised) and color2 (recessed), mean in between, for two-tone prints.
     const c1 = S(o.color == null ? 0xbbbbbb : o.color), two = o.color2 != null, c2 = two ? S(o.color2) : null;
     const hs = new Float32Array(n * n); let mean = 0;
     for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { const v = clamp(fn(x / n, y / n, s, q), 0, 1); hs[y * n + x] = v; mean += v; }
@@ -80,7 +76,6 @@ function factory404(THREE) {
     texCache.set(key, out);
     return out;
   };
-  // Label / print texture: draw(set) where set(x, y, hex) paints pixel x,y (0..size-1, y down) ; returns DataTexture.
   F.paint = function (size, bg, draw) {
     const n = size || 256, d = new Uint8Array(n * n * 4), b = S(bg == null ? 0xffffff : bg);
     for (let i = 0; i < n * n; i++) { d[i * 4] = b.r * 255; d[i * 4 + 1] = b.g * 255; d[i * 4 + 2] = b.b * 255; d[i * 4 + 3] = 255; }
@@ -93,7 +88,6 @@ function factory404(THREE) {
     t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.needsUpdate = true; return t;
   };
   const matCache = new Map();
-  // F.mat(color, {kind, color2, rough, metal, bump, repeat, scale, seed, contrast, clearcoat, sheen, opacity, side, emissive, map})
   F.mat = function (color, o) {
     o = o || {};
     const key = JSON.stringify([color, o.kind, o.color2, o.rough, o.metal, o.bump, o.repeat, o.scale, o.seed, o.contrast, o.clearcoat, o.sheen, o.opacity, o.side, o.emissive]);
@@ -117,8 +111,6 @@ function factory404(THREE) {
     return m;
   };
 
-  // ---------- geometry ----------
-  // Rounded box: w,h,d with corner radius r (clamped), smooth corners (seg per corner).
   F.rbox = function (w, h, d, r, seg) {
     r = Math.min(r == null ? Math.min(w, h, d) * 0.08 : r, w / 2 - 1e-4, h / 2 - 1e-4, d / 2 - 1e-4);
     seg = seg || 4;
@@ -133,7 +125,6 @@ function factory404(THREE) {
     }
     g.computeVertexNormals(); return g;
   };
-  // Cushion / pillow: rounded box whose faces bulge outward by puff (fraction of the smallest size).
   F.cushion = function (w, h, d, puff, r) {
     const g = F.rbox(w, h, d, r == null ? Math.min(w, h, d) * 0.3 : r, 6), p = g.attributes.position, v = new THREE.Vector3();
     const k = (puff == null ? 0.15 : puff) * Math.min(w, h, d);
@@ -144,7 +135,6 @@ function factory404(THREE) {
     }
     g.computeVertexNormals(); return g;
   };
-  // 2D shapes. pts = [[x,y],...]. rrect: rounded rectangle centered.
   F.shape = function (pts, holes) {
     const s = new THREE.Shape(pts.map((q) => new THREE.Vector2(q[0], q[1])));
     (holes || []).forEach((hp) => s.holes.push(hp instanceof THREE.Path ? hp : new THREE.Path(hp.map((q) => new THREE.Vector2(q[0], q[1])))));
@@ -157,15 +147,12 @@ function factory404(THREE) {
     return pts;
   };
   F.circlePts = function (r, n, cx, cy) { const p = []; n = n || 32; for (let i = 0; i < n; i++) { const a = -i / n * Math.PI * 2; p.push([(cx || 0) + r * Math.cos(a), (cy || 0) + r * Math.sin(a)]); } return p; };
-  // Extrude an outline (pts or Shape) along +Z by depth, centered on z=0, with a rounded bevel of size bevel.
   F.extrude = function (outline, depth, bevel, holes, curveSeg) {
     const s = outline instanceof THREE.Shape ? outline : F.shape(outline, holes);
     const b = bevel == null ? Math.min(depth * 0.2, 0.02) : bevel;
     const g = new THREE.ExtrudeGeometry(s, { depth: Math.max(1e-4, depth - 2 * b), bevelEnabled: b > 0, bevelThickness: b, bevelSize: b, bevelSegments: 4, curveSegments: curveSeg || 24 });
     g.translate(0, 0, -(depth - 2 * b) / 2); g.computeVertexNormals(); return g;
   };
-  // Lathe from a profile [[radius, y], ...] (bottom to top). wall > 0 makes a hollow vessel with that wall thickness
-  // (outside up, round rim, inside down to a floor of the same thickness). smooth: spline-resample the profile.
   F.lathe = function (profile, o) {
     o = o || {};
     let pts = profile.map((q) => new THREE.Vector2(Math.max(0, q[0]), q[1]));
@@ -182,7 +169,6 @@ function factory404(THREE) {
     }
     const g = new THREE.LatheGeometry(pts, o.seg || 64); g.computeVertexNormals(); return g;
   };
-  // Tube through points [[x,y,z],...] with radius r (number, or function t->r for taper), closed loop optional.
   F.tube = function (points, r, o) {
     o = o || {};
     const curve = new THREE.CatmullRomCurve3(points.map((q) => new THREE.Vector3(q[0], q[1], q[2])), !!o.closed, 'catmullrom', o.tension == null ? 0.5 : o.tension);
@@ -198,7 +184,6 @@ function factory404(THREE) {
     }
     return g;
   };
-  // Cylinder (rod) between two points a, b with radius r (r2 = other end radius); returns a Mesh.
   F.rod = function (a, b, r, mat, r2, rseg) {
     const A = new THREE.Vector3(...a), B = new THREE.Vector3(...b), len = A.distanceTo(B);
     const m = new THREE.Mesh(new THREE.CylinderGeometry(r2 == null ? r : r2, r, len, rseg || 16), mat);
@@ -206,18 +191,15 @@ function factory404(THREE) {
     m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), B.clone().sub(A).normalize());
     return m;
   };
-  // Displace any geometry: fn(v: Vector3, i) mutates v. Needs enough segments.
   F.deform = function (g, fn) {
     const p = g.attributes.position, v = new THREE.Vector3();
     for (let i = 0; i < p.count; i++) { v.fromBufferAttribute(p, i); fn(v, i); p.setXYZ(i, v.x, v.y, v.z); }
     g.computeVertexNormals(); return g;
   };
-  // Organic blob: sphere scaled to (sx,sy,sz) with noise bumps of amplitude amp.
   F.blob = function (sx, sy, sz, amp, seed, seg) {
     const g = new THREE.SphereGeometry(1, seg || 48, Math.round((seg || 48) * 0.75));
     return F.deform(g, (v) => { const n = 1 + (amp || 0) * (fbm(v.x * 2 + 5, v.y * 2 + v.z * 1.3, seed || 1, 3) - 0.5); v.set(v.x * sx * n, v.y * sy * n, v.z * sz * n); });
   };
-  // Surface-of-sections: loft through cross-sections. sections = [{y, w, d, r}] rounded rectangles stacked along Y.
   F.loft = function (sections, n) {
     n = n || 48; const rows = sections.length, pos = [], uv = [], idx = [];
     sections.forEach((s, j) => {
@@ -229,8 +211,6 @@ function factory404(THREE) {
     g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setIndex(idx); g.computeVertexNormals(); return g;
   };
 
-  // ---------- placement ----------
-  // F.add(parent, geometry, material, [x,y,z], [rx,ry,rz], [sx,sy,sz]) -> mesh
   F.add = function (parent, g, m, p, r, s) {
     const mesh = g.isObject3D ? g : new THREE.Mesh(g, m);
     if (p) mesh.position.set(p[0], p[1], p[2]);
@@ -238,18 +218,15 @@ function factory404(THREE) {
     if (s) typeof s === 'number' ? mesh.scale.setScalar(s) : mesh.scale.set(s[0], s[1], s[2]);
     parent.add(mesh); return mesh;
   };
-  // Repeat one geometry n times as an InstancedMesh: place(i, dummy:Object3D) sets dummy.position/rotation/scale.
   F.repeat = function (parent, g, m, n, place) {
     const im = new THREE.InstancedMesh(g, m, n), d = new THREE.Object3D();
     for (let i = 0; i < n; i++) { d.position.set(0, 0, 0); d.rotation.set(0, 0, 0); d.scale.set(1, 1, 1); place(i, d); d.updateMatrix(); im.setMatrixAt(i, d.matrix); }
     im.instanceMatrix.needsUpdate = true; parent.add(im); return im;
   };
-  // n copies around the Y axis at radius rad (phase a0), each facing outward.
   F.ring = function (parent, g, m, n, rad, y, a0) {
     return F.repeat(parent, g, m, n, (i, d) => { const a = (a0 || 0) + i / n * Math.PI * 2; d.position.set(Math.sin(a) * rad, y || 0, Math.cos(a) * rad); d.rotation.y = a; });
   };
   F.group = function (parent, p, r) { const g = new THREE.Group(); if (p) g.position.set(...p); if (r) g.rotation.set(...r); if (parent) parent.add(g); return g; };
-  // Thin dark seam / groove line along a path of points (for panel gaps, stitches, edges).
   F.seam = function (parent, points, width, color) { return F.add(parent, F.tube(points, width || 0.004, { rseg: 6 }), F.mat(color == null ? 0x2a2a2a : color, { rough: 0.8 })); };
   return F;
 }

@@ -1,24 +1,24 @@
-"""Static estimate of the work a generated module does to fill its DataTexture data (the module is never executed).
 
-The validator gives a module 5 s for module evaluation plus generate(), on a server that may be busy. The modules that
-come close spend that time in per-pixel loops that fill texture data: hundreds of thousands of pixels, each with dozens
-of Math.exp / Math.sin calls, helper calls and blending loops. texture_work() reads the module text only:
 
-* a first pass finds the typed arrays (Uint8Array, Float32Array, ...) that reach new THREE.DataTexture(...), directly,
-  through the module's own helper functions, or copied into one that does;
-* a pixel loop is a loop with a resolved trip count that stores into such an array and runs, with its enclosing loops
-  and call sites, at least PIXELS_MIN times;
-* what one pass of a pixel loop's body does is counted, following calls into the module's helpers and multiplying inner
-  loops by their trip counts: transcendental Math calls and general powers, small integer powers, cheap Math calls,
-  helper calls, other calls, allocations, element stores, arithmetic and loop iterations;
-* the estimate is the sum over pixel loops of passes x the weighted operations of one pass, in estimated milliseconds
-  of the validator's worker (an outer pixel loop includes the ones inside it).
 
-Trip counts are resolved from literals, constants, parameters bound at call sites, array and object literals, values
-that helpers return and typed-array lengths. A loop whose trip count is not resolved is counted at DEFAULT_TRIPS but
-never makes a pixel loop, and pixel work inside it counts once. The result is a pure, deterministic function of the
-text, bounded by fixed step and depth budgets (never a clock), so a replay of the same replies makes the same decisions.
-"""
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 from __future__ import annotations
 
 import math
@@ -26,16 +26,16 @@ import re
 import threading
 from dataclasses import dataclass
 
-PIXELS_MIN = 16384  # a loop body that runs at least this often (128 x 128) and stores into a typed array is a pixel loop
-DEFAULT_TRIPS = 8  # trip count of a loop whose count is not resolved
-UNROLL = 16  # loops of at most this many trips (outside any other unrolled loop) are walked once per value
-STEP_BUDGET = 400000  # walk steps; past it nothing more is counted (deterministic, never a clock)
-CALL_DEPTH = 24  # nested helper calls followed
-BLOCK_DEPTH = 90  # nested statement blocks walked
-EXPR_DEPTH = 30  # nested parentheses evaluated
-IF_SHARE = 0.5  # share of a branch whose condition is not known (each side of if / else)
-# estimated nanoseconds per operation in the validator's hardened worker (validation-realm.js freezes the built-ins,
-# which makes typed-array element stores much slower than plain JavaScript)
+PIXELS_MIN = 16384
+DEFAULT_TRIPS = 8
+UNROLL = 16
+STEP_BUDGET = 400000
+CALL_DEPTH = 24
+BLOCK_DEPTH = 90
+EXPR_DEPTH = 30
+IF_SHARE = 0.5
+
+
 WEIGHTS = {"trans": 14.0, "pint": 3.0, "mcheap": 2.0, "lcall": 4.0, "meth": 12.0, "alloc": 25.0, "tstore": 40.0,
            "gstore": 40.0, "astore": 20.0, "arith": 0.8, "iters": 3.0}
 TRANS = {"exp", "sin", "cos", "tan", "pow", "log", "atan", "atan2", "asin", "acos", "hypot", "cbrt", "log2", "log10",
@@ -55,7 +55,7 @@ NUM_RE = re.compile(r"0[xX][0-9a-fA-F_]+n?|0[bB][01_]+n?|0[oO][0-7_]+n?|(?:\d[\d
 ID_RE = re.compile(r"[A-Za-z_$][\w$]*")
 SPACE = " \t\r\n\f\v\u00a0\ufeff\u2028\u2029"
 KEYS = tuple(WEIGHTS)
-PIXEL_KEYS = tuple("p_" + k for k in KEYS)  # the same counts, inside pixel loops only
+PIXEL_KEYS = tuple("p_" + k for k in KEYS)
 
 
 def tokenize(src: str) -> list[tuple[str, str, int]]:
@@ -161,7 +161,7 @@ def num_value(text: str) -> float | None:
 
 
 class Arr:
-    """An array of known length; `items` holds its elements' values when they are known (else None)."""
+
     __slots__ = ("n", "items")
 
     def __init__(self, n: int, items: list | None = None) -> None:
@@ -170,7 +170,7 @@ class Arr:
 
 
 class Obj:
-    """An object literal: its properties with known values."""
+
     __slots__ = ("props",)
 
     def __init__(self, props: dict) -> None:
@@ -178,8 +178,8 @@ class Obj:
 
 
 class Typed:
-    """A typed array made in the module (new Uint8Array(...) and the like): n = its length when known, site = the token
-    index of its `new` (which allocation it is)."""
+
+
     __slots__ = ("n", "site")
 
     def __init__(self, n: float | None, site: int) -> None:
@@ -231,14 +231,14 @@ class Walker:
         self.expr_depth = 0
         self.truncated = False
         self.returns: dict = {}
-        self.texture_sites: set[int] = set()  # typed-array allocations that reach new THREE.DataTexture(...)
-        self.copies: set[tuple[int, int]] = set()  # (source, target) allocations of T.set(S...) and T[i] = S[j]
+        self.texture_sites: set[int] = set()
+        self.copies: set[tuple[int, int]] = set()
         self.globals: dict = {}
-        self.current: Func | None = None  # the function whose body is being walked (scope of calls in expressions)
-        self.loops: list[tuple[int, float, float, str | None]] = []  # pixel loops: (token, passes, ns per pass, function)
-        self.unresolved_px = 0  # loops with a typed-array store whose trip count was not resolved
+        self.current: Func | None = None
+        self.loops: list[tuple[int, float, float, str | None]] = []
+        self.unresolved_px = 0
 
-    # ---------------------------------------------------------------- structure
+
     def _pairs(self) -> dict[int, int]:
         pairs, stack = {}, []
         for k, (t, v, _) in enumerate(self.toks):
@@ -344,7 +344,7 @@ class Walker:
                 self.func_at[start] = f
         spans = sorted(self.funcs, key=lambda f: (f.start, -f.end))
         stack: list[Func] = []
-        for f in spans:  # innermost enclosing function, by nesting of the token spans
+        for f in spans:
             while stack and not (stack[-1].body[0] <= f.start and f.end <= stack[-1].body[1] + 1):
                 stack.pop()
             f.parent = stack[-1] if stack else None
@@ -380,7 +380,7 @@ class Walker:
             return 0
         return len(self.split_args(a, b))
 
-    # ---------------------------------------------------------------- values (numbers, array lengths, typed arrays)
+
     def evaluate(self, a: int, b: int, env: dict):
         if a >= b:
             return None
@@ -603,7 +603,7 @@ class Walker:
         return Obj(props)
 
     def _member(self, val, k: int, b: int, env: dict):
-        """val followed by .name / [index] accesses from token k: (value, next token)."""
+
         while k < b:
             if self.is_p(k, ".") and self.is_id(k + 1):
                 name = self.toks[k + 1][1]
@@ -630,8 +630,8 @@ class Walker:
         return val, k
 
     def return_value(self, f: Func, args: list):
-        """The value a helper returns when its top-level return gives a number, an array or an object that the
-        parameters and its own top-level declarations determine (else None)."""
+
+
         if f.fid in self.active or self.call_depth >= CALL_DEPTH or self.expr_depth + 4 >= EXPR_DEPTH:
             return None
         key = (f.fid, tuple(a if isinstance(a, float) else None for a in args))
@@ -676,9 +676,9 @@ class Walker:
             self.returns[key] = found
         return found
 
-    # ---------------------------------------------------------------- the walk
+
     def stmt_end(self, k: int) -> int:
-        """End (exclusive) of the statement that starts at k."""
+
         if self.is_p(k, "{") and k in self.pairs:
             return self.pairs[k] + 1
         if (self.is_id(k, "for") or self.is_id(k, "while") or self.is_id(k, "if")) and (k + 1) in self.pairs:
@@ -705,16 +705,16 @@ class Walker:
         return k
 
     def body_range(self, bs: int) -> tuple[int, int, int]:
-        """(first, end, next) token indexes of the loop or branch body that starts at bs."""
+
         if self.is_p(bs, "{") and bs in self.pairs:
             return bs + 1, self.pairs[bs], self.pairs[bs] + 1
         se = self.stmt_end(bs)
         return bs, se, se
 
     def loop_trips(self, ha: int, hb: int, env: dict, body_env: dict):
-        """(trips or None, (var, start, step) or None) of `for (header)`; binds the loop variable in body_env."""
+
         parts = self.split_semis(ha, hb)
-        if len(parts) == 1:  # for-of / for-in
+        if len(parts) == 1:
             k = ha
             if self.is_id(k) and self.toks[k][1] in ("const", "let", "var"):
                 k += 1
@@ -743,7 +743,7 @@ class Walker:
         decls = self.split_args(k, ib)
         start = self.evaluate(k + 2, decls[0][1], env)
         local = dict(env)
-        for x, y in decls[1:]:  # further declarations: let i = 0, n = 10
+        for x, y in decls[1:]:
             if self.is_id(x) and self.is_p(x + 1, "="):
                 v2 = self.evaluate(x + 2, y, local)
                 body_env[self.toks[x][1]] = v2 if isinstance(v2, float) else None
@@ -827,7 +827,7 @@ class Walker:
         return False
 
     def callback_runs(self, fstart: int, env: dict) -> int:
-        """How many times an inline callback runs: the length of a known array it maps over, else 1."""
+
         k = fstart - 1
         while k >= 0 and not (self.is_p(k, "(") and self.pairs.get(k, -1) >= fstart):
             k -= 1
@@ -867,7 +867,7 @@ class Walker:
             self.active.discard(f.fid)
 
     def cost_range(self, a: int, b: int, env: dict, func: Func | None, runs: float) -> dict[str, float]:
-        """What one pass over tokens a..b costs; `runs` = how often this pass runs in one generate()."""
+
         c = zero()
         self.steps += 1
         if self.steps > STEP_BUDGET or self.block_depth >= BLOCK_DEPTH:
@@ -887,7 +887,7 @@ class Walker:
             t, v, _ = toks[k]
             f = self.func_at.get(k)
             if f is not None and f.end <= b + 1:
-                if self.is_p(k - 1, "(") or self.is_p(k - 1, ","):  # an inline callback: runs as often as it maps
+                if self.is_p(k - 1, "(") or self.is_p(k - 1, ","):
                     m = self.callback_runs(k, env)
                     add(c, self.cost_func(f, [None] * len(f.params), env, runs * m), m)
                 k = max(f.end, k + 1)
@@ -897,7 +897,7 @@ class Walker:
                 k += 1
                 continue
             if t == "id" and self.is_p(k + 1, "=") and v in env and k > 0 and toks[k - 1][0] == "p" and toks[k - 1][1] in (";", "{", "}", ")"):
-                e = self._expr_end(k + 2)  # a plain reassignment: the new value, or unknown
+                e = self._expr_end(k + 2)
                 val = self.evaluate(k + 2, e, env)
                 env[v] = val if isinstance(val, (float, Arr, Obj, Typed)) else None
                 k += 2
@@ -952,7 +952,7 @@ class Walker:
             k += 1
 
     def _declare(self, k: int, b: int, env: dict) -> None:
-        """Binds every declarator of `const|let|var a = x, b, c = y` that starts at token k (values or unknown)."""
+
         while self.is_id(k) and k < b:
             name = self.toks[k][1]
             if self.is_p(k + 1, "="):
@@ -1031,8 +1031,8 @@ class Walker:
 
     def _loop(self, k: int, ra: int, rb: int, body_env: dict, func: Func | None, runs: float, trips: int,
               resolved: bool, c: dict[str, float]) -> None:
-        # `runs` counts resolved trip counts only: an unresolved loop neither makes a pixel loop nor multiplies the pixel
-        # work inside it (a shape painted in a loop of unknown length counts once)
+
+
         one = self.cost_range(ra, rb, body_env, func, runs * (trips if resolved else 1))
         one["iters"] += 1
         if not resolved and one["tstore"] > 0:
@@ -1041,9 +1041,9 @@ class Walker:
 
     def _settle(self, k: int, body: dict[str, float], times: int, runs: float, trips: int, c: dict[str, float],
                 resolved: bool = True) -> None:
-        """Adds `times` x `body` to c (the pixel counts once only when the trip count is not resolved). A loop with a
-        resolved trip count whose body stores into a typed array and runs at least PIXELS_MIN times in all is a pixel
-        loop: its whole weighted cost counts as pixel work (the pixel work of loops inside it included)."""
+
+
+
         passes = runs * trips
         if not resolved:
             for key in KEYS:
@@ -1054,7 +1054,7 @@ class Walker:
         if passes >= PIXELS_MIN and body["tstore"] > 0:
             self.loops.append((k, passes, weighted(body) * times / max(1, trips),
                                self.current.name if self.current is not None else None))
-            for key in KEYS:  # the whole loop is pixel work, pixel loops inside it included
+            for key in KEYS:
                 c[key] += body[key] * times
                 c["p_" + key] += body[key] * times
             c["px"] += trips
@@ -1073,7 +1073,7 @@ class Walker:
         if self.is_id(te, "else"):
             ea, eb, ee = self.body_range(te + 1)
             other = 1.0 - share if cond is not None else IF_SHARE
-            if self.is_id(te + 1, "if"):  # else if: walk it as a statement
+            if self.is_id(te + 1, "if"):
                 ea, eb = te + 1, ee
             if other:
                 add(c, self.cost_range(ea, eb, env, func, runs * other), other)
@@ -1108,17 +1108,17 @@ class Walker:
 
 
 _EXPORT = re.compile(r"export\s+default\s+function\s*(?:[A-Za-z_$][\w$]*\s*)?\(")
-LIMIT_MS = 4000.0  # estimates at or above this are too slow to ship unchanged (calibrated on validator times)
+LIMIT_MS = 4000.0
 
 
 @dataclass(frozen=True)
 class Work:
-    """The estimate (ms) and the pixel loops behind it: (function name, passes per generate(), estimated ms)."""
+
     ms: float
     loops: tuple[tuple[str | None, float, float], ...]
 
     def heaviest(self, count: int) -> list[tuple[str | None, int]]:
-        """Up to `count` functions with the most pixel work, heaviest first: (name, passes of its largest pixel loop)."""
+
         total: dict[str | None, float] = {}
         passes: dict[str | None, float] = {}
         for name, runs, ms in self.loops:
@@ -1136,10 +1136,10 @@ def analyse(source: str) -> Work:
     if top is None:
         return Work(0.0, ())
     walker.globals = walker.top_env()
-    walker.cost_func(top, [None] * len(top.params), walker.globals, 1.0)  # first pass: which arrays are texture data
+    walker.cost_func(top, [None] * len(top.params), walker.globals, 1.0)
     sites = set(walker.texture_sites)
     grew = True
-    while grew:  # an array copied into texture data is texture data too
+    while grew:
         grew = False
         for source_site, target_site in sorted(walker.copies):
             if target_site in sites and source_site not in sites:
@@ -1155,14 +1155,14 @@ def analyse(source: str) -> Work:
 
 
 def texture_work(source: str) -> Work | None:
-    """The estimate for a module text, computed in a thread of its own so that the Python stack depth never depends on
-    the caller; None when the text cannot be analysed (then no decision is taken on it)."""
+
+
     out: list[Work | None] = []
 
     def job() -> None:
         try:
             out.append(analyse(source))
-        except Exception:  # noqa: BLE001  a text the walker cannot read gives no estimate
+        except Exception:
             out.append(None)
 
     thread = threading.Thread(target=job, name="texcost")

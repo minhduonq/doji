@@ -391,7 +391,7 @@ _GRID_ITEM_DARK = """5. The grid: every part must stay recognizable and keep its
 
 
 def rewrite_template(kind: str, keep_dark: bool) -> str:
-    text = {"full": REWRITE, "patch": REWRITE_PATCH}[kind]
+    text = {"full": REWRITE, "patch": REWRITE_PATCH, "lines": REWRITE_LINES}[kind]
     return text.replace(_GRID_ITEM, _GRID_ITEM_DARK, 1) if keep_dark else text
 
 
@@ -503,3 +503,24 @@ export default function generate(THREE) {
   return root;
 }
 ```"""
+
+
+_SEARCH_FORMAT = REWRITE_PATCH[REWRITE_PATCH.index("<<<<<<< SEARCH"):REWRITE_PATCH.index("If most of the module has to change")]
+_LINES_FORMAT = """<<<<<<< LINES 120-134
+(how line 120 starts, at most 30 characters)
+(how line 134 starts, at most 30 characters)
+=======
+(the lines that replace lines 120 to 134)
+>>>>>>> REPLACE
+Every line of the current module below starts with its number and a bar. The numbers are not part of the code: leave them
+out of the replacement lines. Both numbers are included in the range, and they always mean the module as printed here,
+whatever the other blocks do. For a single line write LINES 120 and one quoted start. Ranges must not overlap. Do not
+copy the old lines beyond the quoted starts. An empty replacement deletes the lines. To add code after line 120, replace
+line 120 with itself followed by the new lines. Keep the ranges tight: one block for each place that changes.
+"""
+REWRITE_LINES = REWRITE_PATCH.replace(_SEARCH_FORMAT, _LINES_FORMAT, 1)
+assert REWRITE_LINES != REWRITE_PATCH and "SEARCH" not in REWRITE_LINES
+
+
+def lines_instructions(instructions: str) -> str:
+    return patch_instructions(instructions).replace("SEARCH/REPLACE edit blocks", "LINES/REPLACE edit blocks")

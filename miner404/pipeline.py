@@ -118,6 +118,11 @@ ASTRA_STEPS = (6, 4, 1)
 
 
 ASTRA62 = "gpt-6.2-astra"
+LATE = "gpt-6.3-astra"
+LATE_FIRST = 5
+LATE_THINKING = 5500
+LATE_NEED = 11500
+LIGHT_NEED = 6000
 LA_CAP = 8000
 P12_EFFORT = "high"
 P12_STEP = -1
@@ -732,6 +737,7 @@ class StagePlan:
     merge_rounds: int = 1
     render_cap: int = 0
     tail: tuple[Step, ...] = ()
+    full: tuple[Step, ...] = ()
 
 
 @dataclass
@@ -831,6 +837,9 @@ class Pipeline:
             pass
         self.instructions = self.instructions + prompts.FAC_DOC
         self.astra_cap = ASTRA_MAX_OUTPUT
+        self.late_cap = ASTRA_MAX_OUTPUT
+        self.late = False
+        self.full_used = False
         self.gate_estimate = None
         self.rewrite_usage = {}
         self.patch_ratios: list[float] = []
@@ -919,7 +928,36 @@ class Pipeline:
         merged = self.modules(pool, [call], ["dm" if not offset else f"dm{offset // 20 + 1}"])[0]
         return merged if merged is not None else picked
 
+    def late_room(self, module: Candidate) -> tuple[int, int]:
+        """(output cap the credits still allow for one edit by LATE with its two gate asks, output cap such an edit needs)."""
+        from .budget import CHARS_PER_TOKEN, TOKENS_PER_IMAGE
+        weights = PRICING["models"][LATE]
+        text = len(self.instructions) + len(module.raw) + len(prompts.REWRITE_PATCH) + 3000
+        left = (CREDIT_LIMIT * (1 - SAFETY) - self.end_reserve - self.budget.credits
+                - 2 * worst_case(SOL, 900, 3, GATE_LOW_MAX_OUTPUT)
+                - (text / CHARS_PER_TOKEN + 8 * TOKENS_PER_IMAGE) * weights["input_credits_per_token"])
+        need = min(LATE_NEED, int(len(module.raw) / MODULE_CHARS_PER_TOKEN) + LATE_THINKING)
+        return min(ASTRA_MAX_OUTPUT, int(left // weights["output_credits_per_token"])), need
+
     def fit_rest(self, base: list[Step], index: int, module: Candidate) -> list[Step]:
+        """Rounds before LATE_FIRST follow the full schedule. After them come edits by LATE while the credits allow one.
+        A photo with no room for a first edit keeps the full schedule to its end."""
+        if self.plan.full:
+            if index >= LATE_FIRST:
+                cap, need = self.late_room(module)
+                again = self.late
+                if cap >= need or self.late:
+                    self.late, self.late_cap = True, cap
+                    edit = base[index] if cap >= need else replace(base[index], rewrites=())
+                    if again and LIGHT_NEED <= cap < need and base[index].rewrites:
+                        edit = replace(base[index], rewrites=((LATE, "medium"),), fallback=None)
+                    return [edit, *(replace(step, rewrites=()) for step in base[index + 1:])]
+                self.plan, self.full_used = replace(self.plan, steps=self.plan.full, full=()), True
+                base = list(self.plan.steps)
+            else:
+                base = list(self.plan.full)
+        elif self.full_used:
+            base = list(self.plan.steps)
         if LOW_BUDGET:
             return self.fit_rest_low(base, index, module)
         rest = list(base[index:])
@@ -1210,6 +1248,8 @@ class Pipeline:
                     self.oc_prev.pop(call.oc_kind, None)
             elif hasattr(call, "oc_kind") and call.model == SOL and call.effort != "max":
                 self.oc_prev[call.oc_kind] = int(getattr(usage, "output_tokens", 0) or 0)
+            if result.status != "completed" and call.model == LATE and call.request_id in self.capped and patch.finished_lines(result.output_text):
+                return result
             return result if result.status == "completed" else None
         except APIConnectionError as error:
             raise
@@ -1249,7 +1289,8 @@ class Pipeline:
                     start: str = "plain") -> Call:
         target = prompts.TARGET_INVENTORY if start == "inventory" else prompts.TARGET_PROPORTIONS if start == "proportions" else prompts.TARGET
         content = [{"type": "input_text", "text": target}, self.target, *self.closeup, *extra]
-        cap = LA_CAP if model == ASTRA62 else self.astra_cap if model == ASTRA else EFFORT_MAX_OUTPUT.get(effort, GENERATE_MAX_OUTPUT)
+        cap = (self.late_cap if model == LATE else LA_CAP if model == ASTRA62 else self.astra_cap if model == ASTRA
+               else EFFORT_MAX_OUTPUT.get(effort, GENERATE_MAX_OUTPUT))
         return Call(request_id, model, self.instructions, content, effort, cap)
 
     def mtg_focus(self, focus: str) -> str:
@@ -1282,11 +1323,11 @@ class Pipeline:
                 "the right at the same size, so compare them part by part." if paired else "")},
             *views,
             {"type": "input_image", "image_url": data_url(parent.sides), "detail": "high"},
-            {"type": "input_text", "text": prompts.rewrite_template("patch" if patch_edit else "full", self.plan.keep_dark).format(
-                source=parent.raw, focus=prompts.REWRITE_FOCUS[self.mtg_focus(focus)] + extra)},
+            {"type": "input_text", "text": prompts.rewrite_template("lines" if patch_edit and model == LATE else "patch" if patch_edit else "full", self.plan.keep_dark).format(
+                source=patch.numbered(parent.raw) if patch_edit and model == LATE else parent.raw, focus=prompts.REWRITE_FOCUS[self.mtg_focus(focus)] + extra)},
         ])
         if patch_edit:
-            call.instructions = prompts.patch_instructions(self.instructions)
+            call.instructions = (prompts.lines_instructions if model == LATE else prompts.patch_instructions)(self.instructions)
         call.oc_kind = "patch" if patch_edit else "whole"
         if LOW_BUDGET and model == SOL and effort != "max":
             call.max_output_tokens = self.oc_cap(call.oc_kind, call.max_output_tokens)
@@ -1327,7 +1368,7 @@ class Pipeline:
         waiting = []
         for index, reply in enumerate(self.run_stage(pool, calls)):
             if reply is not None and bases is not None and index in bases:
-                applied = patch.apply(bases[index], reply.output_text, extract_source)
+                applied = (patch.apply_lines if calls[index].model == LATE else patch.apply)(bases[index], reply.output_text, extract_source)
                 raw = applied.code if applied.code is not None and _EXPORT.search(applied.code) else None
                 if raw is not None:
                     self.patch_ratios.append(1.0 if applied.full else _visible_tokens(reply) / max(1.0, len(bases[index]) / MODULE_CHARS_PER_TOKEN))
@@ -1492,7 +1533,8 @@ class Pipeline:
 
     def run_stages(self, plan: StagePlan) -> str:
         if not self.slant_routed:
-            plan = replace(plan, steps=tuple(replace(step, nudge=step.nudge.replace(prompts.PLAYBOOK, "")) for step in plan.steps))
+            plan = replace(plan, steps=tuple(replace(step, nudge=step.nudge.replace(prompts.PLAYBOOK, "")) for step in plan.steps),
+                           full=tuple(replace(step, nudge=step.nudge.replace(prompts.PLAYBOOK, "")) for step in plan.full))
         self.plan = plan
         self.renderer.cap = plan.render_cap
         self.wrapper = chain_wrapper(plan.fill)
@@ -1569,7 +1611,7 @@ class Pipeline:
 
 
 
-        if LOW_BUDGET and self.cut:
+        if LOW_BUDGET and (self.cut or self.late):
             return survivors
         for number, step in enumerate(self.plan.tail):
             index = len(self.plan.steps) + number
